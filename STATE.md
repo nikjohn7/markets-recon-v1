@@ -9,6 +9,15 @@ service and operator CLI freeze plans, authorize dispatch, process Markdown
 with optional paired PDFs, and resume from verified checkpoints for standalone
 sources and companion groups. The service reconciles the whole batch and
 publishes validated authoritative results and optional CSV/XLSX exports.
+New plans use plan schema version 2 and freeze the production profile: stage
+models, whole-document text layout, the revised qualifier prompt with its
+visual check, and model-assisted near-leaf batch reconciliation under the
+plan's authorization and call limit. Plans frozen by an earlier engine
+version fail explicitly. Model calls run through a CLI transport that gives
+each call a private working folder, an allowlisted environment, and a stdin
+prompt, sends scoped PDFs to Claude and labelled page images to Codex,
+guards request sizes, checks provider output, and retries rate limits within
+the call's attempt budget.
 The batch service also runs a separately authorized follow-on summary run that
 produces per-source digests, firm pages, and the Word binder from the
 verified results of a batch that completed or partially failed with its
@@ -18,6 +27,7 @@ available.
 
 ## Recent Changes
 
+- 2026-12-11: Implemented [production defaults and model transport](tasks/03-production-defaults.md). New plans (schema version 2) freeze the production profile, including whole-document layout, the revised qualifier prompt, and near-leaf reconciliation counted against the batch call limit. The CLI transport adds scoped PDFs, labelled page images, size guards, provider output checks, and rate-limit retries. Incomplete checker, arbiter, shared-evidence, and near-leaf responses now trigger repairs, and the binder formats Markdown by default and is verified before sealing. Independent review of the transport, batch service and engine, and profile parity was resolved in code or recorded as deliberate differences. 1,538 tests pass.
 - 2026-12-11: Specified the [production defaults and model transport](tasks/03-production-defaults.md) brief: the reviewed production profile as the batch service default, a page-aware model transport, and model-assisted near-leaf reconciliation under the plan's authorization.
 - 2026-12-11: Completed batch summaries and binder. Summary plans bind to a completed batch, digest each included source from its verified unit, and write firm pages and a binder built only from verified pages. Summary runs and batch processing exclude each other. Independent review fixes cover recovery of sealed items, summary error wording, and checked paths when naming running summaries. 1,348 tests pass.
 - 2026-12-10: Specified the [batch summaries and binder](tasks/02-batch-summaries.md) brief: a separately authorized follow-on summary run over a completed batch, with its own records area so sealed batch checkpoints stay verifiable.
@@ -29,7 +39,8 @@ available.
 ## Next / Open
 
 The [production defaults and model transport](tasks/03-production-defaults.md)
-brief is active. Next are parallel processing units within one job and model
+brief is complete; its private engine parity check is pending for the owner.
+Next are parallel processing units within one job and model
 access through either the subscription CLIs or a direct API, then the app
 worker and dashboard. Provider, deployment, and analyst workflow decisions
 remain open in the [product plan](PRODUCT_PLAN.md).

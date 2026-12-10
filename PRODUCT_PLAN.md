@@ -63,11 +63,13 @@ reviewed result and regenerate or withhold summaries after material changes.
    Make the reviewed production profile the batch service default, with a
    model transport that reads PDF pages as the profile requires and
    model-assisted near-leaf reconciliation under the plan's authorization.
-4. Process independent units of one job in parallel with bounded
-   concurrency. Units share the job's authorization, call limit, and
-   single-writer state.
+4. Process independent units of one job, and the items of a summary run, in
+   parallel with bounded concurrency. They share their run's authorization,
+   call limit, and single-writer state.
 5. Reach models through either the subscription CLIs or a direct API,
-   selectable per deployment, reusing the shared page rendering.
+   selectable per deployment, reusing the shared page rendering. Check the
+   account, billing, and CLI version for the chosen access route before a
+   live run.
 6. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.

@@ -80,9 +80,10 @@ its receipt to the plan. The batch directory is created with owner-only
 access. An existing directory must already be private or be empty and
 owner-controlled so its permissions can be tightened. The plan runs offline.
 It prints the job ID, plan hash, ordered sources and groups, implementation
-hashes, effective model and stage settings, selected outputs, and proposed
-cumulative call limit.
-Defaults come from the installed engine at plan time. By default the job
+hashes, effective model and stage settings, selected outputs, the
+reconciliation call allowance, and the proposed cumulative call limit.
+Defaults come from the installed engine at plan time; see
+[Default configuration](#default-configuration). By default the job
 publishes reconciled results and spreadsheet exports. Add `--reconcile-only`
 to publish reconciled results alone.
 
@@ -94,7 +95,8 @@ After the owner reviews and approves the exact plan and call limit, save the
 owner's approval at `$JOB_DIR/batch-approval.json`. Replace the string
 placeholders with the exact approved values and set `call_limit` to the
 approved integer. The limit covers all calls made for the job, including
-grouping, failed calls, repairs, retries, and resumes.
+grouping, reconciliation, failed calls, repairs, rate-limit retries, and
+resumes.
 
 ```json
 {
@@ -123,6 +125,8 @@ After an interruption, resume with the current approval for the same plan.
 Start and resume verify the frozen inputs, code, prompts, and taxonomy, and
 use the recorded settings. Resume reuses completed units with verified
 checkpoints and restarts incomplete units. A companion group is one unit.
+An interrupted reconciliation restarts in a new attempt from the verified
+unit outputs and keeps the earlier attempt and its calls.
 
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli resume --authorization "$JOB_DIR/batch-approval.json" --job-dir "$JOB_DIR/batch"
@@ -133,6 +137,61 @@ When `state.outputs_ready` is `true`, the authoritative results are at
 and failures have matching CSV and XLSX files under `$JOB_DIR/batch/exports`.
 A job can have ready outputs and `partially_failed` status when it accounted
 for source failures in the published results.
+
+## Default configuration
+
+A new batch plan freezes the production profile below, and the plan output
+shows every effective value. The operator `plan` command has no override
+flags. Overrides are available only through the Python batch service, by
+passing `ExtractionSettings` to `batch.plan`, and are frozen as given.
+
+| Stage | Engine | Model | Effort | Notes |
+| --- | --- | --- | --- | --- |
+| Analyze | codex | `gpt-6.2-sol` | high | Revised qualifier prompt |
+| Checker | claude | `claude-opus-5-5` | high | Checker context off |
+| Arbiter | claude | `claude-sonnet-5-5` | high | |
+| Quote visual check | claude | `claude-haiku-5-5` | high | |
+| Qualifier visual check | claude | `claude-haiku-5-5` | high | Uses the quote visual check settings |
+| Shared-evidence gate | codex | `gpt-6.1-terra` | high | Gate on |
+| Batch reconciliation | codex | `gpt-6.2-sol` | medium | Near-leaf step only, qualifier mode |
+| Summary digests | claude | `claude-sonnet-5-5` | medium | Frozen in the summary plan |
+| Summary firm pages | claude | `claude-sonnet-5-5` | high | Frozen in the summary plan |
+
+- **Text layout.** Markdown is read with the `whole_document` layout, split
+  near a 30,000-character target with a 40,000-character maximum.
+- **Qualifier extraction.** Analysis uses the revised qualifier prompt
+  (`prompts/analyze_qualifiers_revised.md`). Its qualifier visual check reads
+  at most 5 PDF pages per source, each page once, with no repair or
+  rate-limit retry.
+- **Reconciliation.** The exact-leaf rule stays model-free. Only the
+  near-leaf step calls the model, under the batch approval and call limit.
+- **Binder.** A summary plan that includes the binder formats its Markdown
+  with nested bullets, subheadings, and inline code spans by default. Add
+  `--no-format-markdown` to turn it off.
+- **Call limit.** The proposed limit budgets two full passes of every source
+  with repairs, plus a reconciliation allowance of two passes of near-leaf
+  requests with their repairs, one request for every four sources.
+
+The default model transport runs one CLI process per call:
+
+- Each call runs from a new private working folder with an allowlisted
+  environment and receives its prompt on stdin.
+- A Claude call that reads PDF pages may read only a scoped PDF. It keeps the
+  original page count, and only the requested pages carry content. Page
+  routes first check the PDF against its recorded hash.
+- A Codex call that reads PDF pages receives labelled page images instead,
+  at most 5 per call.
+- A summary digest may read only a private copy of its source document.
+- Size guards refuse oversized requests before launch, and output checks
+  reject truncated, tool-using, or substituted-model responses.
+- A rate-limited call waits for the reported delay and runs again once from
+  its initial prompt, using one of the call's attempt slots. Qualifier page checks are not
+  retried. Summary digests and firm pages instead restart the whole call, up
+  to three times, with a fresh repair budget. Every attempt counts toward the
+  call limit.
+
+Plans frozen by an earlier engine version fail on every command with an
+explicit message. Freeze a new plan in a new job directory.
 
 ## Summarize a completed batch
 
@@ -156,9 +215,10 @@ with its own ID and records.
 
 By default the plan runs all three stages: digests, firm pages, and the
 binder. Add `--through digests` or `--through firm-pages` to stop after that
-stage. Add `--title TEXT` to set the binder title and `--format-markdown` for
-nested bullets, subheadings, and inline code spans in the binder. Both binder
-options are refused when the binder stage is not selected.
+stage. Add `--title TEXT` to set the binder title. The binder formats nested
+bullets, subheadings, and inline code spans by default; add
+`--no-format-markdown` to keep the Markdown as plain text. `--title` and
+`--format-markdown` are refused when the binder stage is not selected.
 
 The plan runs offline and prints the summary plan hash, batch job ID, summary
 ID, and the frozen plan. The plan freezes the batch plan hash, the verified
@@ -302,8 +362,9 @@ Generate summaries from the same results file used for export.
 Review flagged results and regenerate summaries after a material review change.
 
 Extraction, model-assisted reconciliation, and summary generation need a
-configured and authorized model runner. The current development adapter uses
-external model CLIs. PDF OCR and saved HTML rendering also need their
+configured and authorized model runner. The default transport calls the
+signed-in Claude and Codex CLIs as described in
+[Default configuration](#default-configuration). PDF OCR and saved HTML rendering also need their
 respective system tools. Use the offline commands above to work from saved
 machine results and firm pages.
 
@@ -314,5 +375,6 @@ machine results and firm pages.
 ## Development
 
 See [current state](STATE.md), [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md),
-and [Task 02, Batch summaries and binder](tasks/02-batch-summaries.md).
+[Task 02, Batch summaries and binder](tasks/02-batch-summaries.md), and
+[Task 03, Production defaults and model transport](tasks/03-production-defaults.md).
 [AGENTS.md](AGENTS.md) is the shared guide for implementation and review.
