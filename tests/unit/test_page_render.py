@@ -99,3 +99,29 @@ def test_page_images_reject_more_than_five_pages_or_a_noncanonical_scope(tmp_pat
     with pytest.raises(page_render.PageRenderError):
         page_render.render_page_images(original, (2, 1), tmp_path)
     assert not list(tmp_path.glob("*.png"))
+
+
+def test_scoped_pdf_refuses_a_requested_page_that_renders_differently(tmp_path, monkeypatch):
+    import pypdfium2.raw as pdfium_c
+
+    original = synthetic_pdf(tmp_path / "source.pdf", MIXED)
+    import_pages = pypdfium2.PdfDocument.import_pages
+
+    def import_and_draw(self, *args, **kwargs):
+        # Same text, but a filled rectangle changes the page's pixels.
+        import_pages(self, *args, **kwargs)
+        with closing(self[len(self) - 1]) as page:
+            rect = pdfium_c.FPDFPageObj_CreateNewRect(10, 10, 100, 100)
+            pdfium_c.FPDFPageObj_SetFillColor(rect, 0, 0, 0, 255)
+            pdfium_c.FPDFPath_SetDrawMode(rect, pdfium_c.FPDF_FILLMODE_ALTERNATE, False)
+            pdfium_c.FPDFPage_InsertObject(page.raw, rect)
+            page.gen_content()
+
+    monkeypatch.setattr(pypdfium2.PdfDocument, "import_pages", import_and_draw)
+    with pytest.raises(page_render.PageRenderError, match="rendered image"):
+        page_render.scoped_pdf(original, (2,), tmp_path / "scoped.pdf")
+
+
+def test_library_versions_name_the_rendering_libraries():
+    versions = page_render.library_versions()
+    assert set(versions) == {"pypdfium2", "Pillow"} and all(versions.values())

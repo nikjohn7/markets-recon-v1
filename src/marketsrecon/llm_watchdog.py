@@ -278,8 +278,11 @@ def run_cli(command: list[str], *, engine: str, cwd=None, env=None, launch=None,
         if isinstance(error, subprocess.TimeoutExpired):
             raise ModelCallTimeout(command, elapsed, watchdog.grace, captured_stdout, captured_stderr,
                                    process.returncode) from None
-        if isinstance(error, Exception):
+        # Interrupts keep the partial streams too, so the attempt record can show them.
+        try:
             error.stdout, error.stderr, error.returncode = captured_stdout, captured_stderr, process.returncode
+        except AttributeError:
+            pass
         raise
     finally:
         for pipe in (process.stdin, process.stdout, process.stderr):

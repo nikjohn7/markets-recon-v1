@@ -197,9 +197,10 @@ def call_parsed(
     A call makes at most ``1 + max_repair_attempts`` attempts, and a
     rate-limited attempt uses one of them. A rate-limited attempt is recorded
     with status ``rate_limited`` and the wait; while an attempt remains and
-    fewer than ``rate_limit_retries`` waits were taken, the same prompt runs
-    again as the next attempt after ``sleep``. So after a rate limit one fewer
-    repair remains, and a call with no repairs is never retried.
+    fewer than ``rate_limit_retries`` waits were taken, the initial prompt runs
+    again as the next attempt after ``sleep``, even when the limited attempt
+    was a repair. So after a rate limit one fewer attempt remains, and a call
+    with no repairs is never retried.
 
     With ``rate_limit_restarts`` a rate limit instead restarts the call, up to
     ``rate_limit_retries`` times: after the wait the initial prompt runs again
@@ -350,8 +351,11 @@ def call_parsed(
             persist("rate_limited")
             rate_limit_waits += 1
             sleep(delay)
+            # A retry always restarts from the initial prompt; only a restart
+            # also starts a fresh attempt budget.
+            prompt, repair = initial_prompt, None
             if rate_limit_restarts:
-                prompt, repair, budget_start = initial_prompt, None, attempt + 1
+                budget_start = attempt + 1
             return True
 
         try:

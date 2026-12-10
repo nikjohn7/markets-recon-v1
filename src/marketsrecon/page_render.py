@@ -2,7 +2,8 @@
 
 A scoped PDF keeps every physical page number valid: it has the original page
 count, the requested pages are imported in place, and every other page is a
-blank page of the original size. Page images are labelled PNG renderings of
+blank page of the original size; each requested page must keep its text and
+render pixel-identical to the original. Page images are labelled PNG renderings of
 single physical pages at a fixed reference size. Both are written exclusively
 with private permissions and verified before use, so any transport (a CLI or a
 direct API request) can attach them.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from importlib import metadata
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +29,8 @@ IMAGE_LABEL_HEIGHT = 46
 IMAGE_MAX_PAGES = 5
 IMAGE_LABEL_ORIGIN = (12, 10)
 IMAGE_LABEL_FONT_SIZE = 24
+# Scoped pages are compared to the original at this fixed rendering scale.
+VERIFY_RENDER_SCALE = 0.5
 
 
 class PageRenderError(ValueError):
@@ -51,6 +55,11 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def library_versions() -> dict[str, str]:
+    """Versions of the libraries that render and scope pages, for the call record."""
+    return {name: metadata.version(name) for name in ("pypdfium2", "Pillow")}
+
+
 def image_label(page: int) -> str:
     return f"Physical PDF page {page}"
 
@@ -73,6 +82,11 @@ def _canonical_pages(pages: Sequence[int], page_count: int) -> tuple[int, ...]:
 def _page_text(page) -> str:
     with closing(page.get_textpage()) as text:
         return text.get_text_range()
+
+
+def _page_pixels(page) -> tuple[int, int, bytes]:
+    with closing(page.render(scale=VERIFY_RENDER_SCALE)) as bitmap:
+        return bitmap.width, bitmap.height, bytes(bitmap.buffer)
 
 
 def _exclusive(path: Path):
@@ -104,6 +118,8 @@ def scoped_pdf(original: Path, pages: Sequence[int], destination: Path) -> str:
                             if index + 1 in requested:
                                 if _page_text(page) != _page_text(expected):
                                     raise PageRenderError("scoped PDF changed the text of a requested page")
+                                if _page_pixels(page) != _page_pixels(expected):
+                                    raise PageRenderError("scoped PDF changed the rendered image of a requested page")
                             else:
                                 with closing(page.get_textpage()) as text:
                                     empty = text.count_chars() == 0
