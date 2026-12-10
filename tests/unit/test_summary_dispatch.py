@@ -196,7 +196,7 @@ def test_digest_reserves_each_call_before_dispatch(completed):
         assert {call.authorization_sha256 for call in calls} == {content_hash(approval)}
         assert dispatch.item_calls(attempt, after_sequence=0) == calls
         assert verify_attempt_calls(writer, attempt) == calls
-        writer.finish_attempt(attempt.attempt_id, "completed")
+        writer.finish_attempt(attempt.attempt_id, "interrupted")
 
     assert read_calls(JobStore(completed.job_dir)) == batch_calls
     status = batch.summary_status(completed.job_dir, plan.summary_id)
@@ -254,7 +254,7 @@ def test_exhausted_limit_survives_resume_and_a_raised_limit_allows_more(complete
             content_hash(first), content_hash(first), content_hash(raised),
         ]
         assert verify_attempt_calls(writer, attempt) == calls[2:]
-        writer.finish_attempt(attempt.attempt_id, "completed")
+        writer.finish_attempt(attempt.attempt_id, "interrupted")
 
     status = batch.summary_status(completed.job_dir, plan.summary_id)
     assert (status.calls_used, status.call_limit, status.calls_remaining) == (3, 3, 0)
@@ -381,7 +381,7 @@ def test_changed_authorization_stops_the_next_reservation(completed):
 
 @pytest.fixture
 def ledger(completed):
-    """A summary store with two finished calls in two digest attempts."""
+    """A summary store with two finished calls in two unsealed digest attempts."""
     plan = _plan(completed)
     runner = SummaryRunner()
     with _dispatch(completed, plan, _approval(plan)) as (writer, dispatch):
@@ -389,7 +389,7 @@ def ledger(completed):
         for source in plan.sources[:2]:
             attempt = _begin(writer, plan, unit_id=source.source_id)
             _run_digest(completed, plan, writer, dispatch, attempt, runner)
-            attempts.append(writer.finish_attempt(attempt.attempt_id, "completed"))
+            attempts.append(writer.finish_attempt(attempt.attempt_id, "interrupted"))
     store = SummaryStore(completed.job_dir, plan.summary_id)
     assert len(read_summary_calls(store)) == 2
     return store, attempts
