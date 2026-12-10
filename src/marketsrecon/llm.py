@@ -186,6 +186,7 @@ def call_parsed(
     parser: Callable[[str], Any],
     context: RecordingContext | None = None,
     rate_limit_retries: int = 1,
+    rate_limit_restarts: bool = False,
     sleep: Callable[[float], None] | None = None,
 ) -> ParsedCallResult:
     """Like ``call`` but with a step-specific response parser (checker/arbiter).
@@ -193,11 +194,20 @@ def call_parsed(
     The parser receives the response text and must raise on contract violations.
     The repair prompt and final parse error name the expected ``repair_format``.
 
-    A rate-limited attempt is recorded with status ``rate_limited`` and the
-    wait, then the same prompt runs again as the next attempt after ``sleep``,
-    up to ``rate_limit_retries`` times per call. Retries use no repair, and
-    each attempt takes its own reservation. ``sleep`` defaults to a
-    transport-aware runner's ``sleep``, else ``time.sleep``.
+    A call makes at most ``1 + max_repair_attempts`` attempts, and a
+    rate-limited attempt uses one of them. A rate-limited attempt is recorded
+    with status ``rate_limited`` and the wait; while an attempt remains and
+    fewer than ``rate_limit_retries`` waits were taken, the same prompt runs
+    again as the next attempt after ``sleep``. So after a rate limit one fewer
+    repair remains, and a call with no repairs is never retried.
+
+    With ``rate_limit_restarts`` a rate limit instead restarts the call, up to
+    ``rate_limit_retries`` times: after the wait the initial prompt runs again
+    as the next attempt with a fresh ``1 + max_repair_attempts`` budget.
+
+    Every attempt is recorded and takes its own reservation. No wait follows
+    a rate limit that is not retried. ``sleep`` defaults to a transport-aware
+    runner's ``sleep``, else ``time.sleep``.
     """
     config = ENGINE_CONFIGS.get(engine)
     if config is None:
@@ -272,10 +282,12 @@ def call_parsed(
     if sleep is None:
         runner_sleep = getattr(runner, "sleep", None) if transport_aware else None
         sleep = runner_sleep if callable(runner_sleep) else time.sleep
+    initial_prompt = prompt
+    max_attempts = 1 + max_repair_attempts
     repair: tuple[str, str] | None = None
-    repairs_used = 0
     rate_limit_waits = 0
     attempt = 0
+    budget_start = 1  # first attempt of the current attempt budget
 
     while True:
         attempt += 1
@@ -327,16 +339,19 @@ def call_parsed(
 
         def rate_limited(delay: int | None) -> bool:
             """Record a rate-limited attempt; True when it is retried after waiting."""
-            nonlocal rate_limit_waits
+            nonlocal rate_limit_waits, prompt, repair, budget_start
             if delay is None:
                 return False
-            retry = rate_limit_waits < rate_limit_retries
+            retry = rate_limit_waits < rate_limit_retries and (
+                rate_limit_restarts or attempt - budget_start + 1 < max_attempts)
             record["rate_limit_wait_seconds"] = delay if retry else None
             if not retry:
                 return False
             persist("rate_limited")
             rate_limit_waits += 1
             sleep(delay)
+            if rate_limit_restarts:
+                prompt, repair, budget_start = initial_prompt, None, attempt + 1
             return True
 
         try:
@@ -414,9 +429,8 @@ def call_parsed(
                 last_error = str(exc)
                 record["parse_error"] = {"type": type(exc).__name__, "message": last_error}
                 persist("parse_error")
-                if repairs_used >= max_repair_attempts:
+                if attempt - budget_start + 1 >= max_attempts:
                     break
-                repairs_used += 1
                 repair = (raw_response, last_error)
                 prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
             except Exception as exc:

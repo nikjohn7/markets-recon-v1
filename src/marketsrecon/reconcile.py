@@ -2350,10 +2350,14 @@ def render_summary(result: ReconcileResult, paths: list[Path]) -> str:
 
 def write_outputs(
     result: ReconcileResult, out_dir: Path, paths: list[Path], *,
-    generated_at: str | None = None, include_client_export: bool = True,
+    generated_at: str | None = None, include_client_export: bool = True, results_label: str | None = None,
 ) -> dict[str, Path]:
     """Write output.csv, reconcile-audit.csv, reconcile-summary.md, and the
-    reconcile failure rows (client-shaped, for inspection / combine)."""
+    reconcile failure rows (client-shaped, for inspection / combine).
+
+    ``results_label`` names the results batch, from which its batch id is
+    derived; it defaults to the recording context's run id.
+    """
     from marketsrecon import results as rc
 
     problems = rc.firm_leaf_problems((row["Firm"], row["Sub-Asset Class"]) for row in result.output_rows)
@@ -2368,7 +2372,9 @@ def write_outputs(
         from marketsrecon.recording import atomic_json
         records = result.results_tracker.finish(
             [row_from_raw(raw, "reconciled", i) for i, raw in enumerate(result.output_rows)],
-            result.tracked_rows, result.recording_context.run_id, generated_at=generated_at,
+            result.tracked_rows,
+            result.recording_context.run_id if results_label is None else results_label,
+            generated_at=generated_at,
         )
         output = result_projection.output_rows(records)
         audit = result_projection.exact_audit_rows(records)

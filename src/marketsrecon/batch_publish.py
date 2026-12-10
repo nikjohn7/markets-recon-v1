@@ -241,7 +241,11 @@ def _write_reconciliation(
     )
     calls = dispatch.unit_calls(attempt, after_sequence=previous_calls)
     _verify_reconcile_recordings(store, attempt, calls, units, sealed=True)
-    reconcile.write_outputs(result, store.path(directory), paths, include_client_export=False)
+    # The job id labels the results, so their batch id stays the same across
+    # reconciliation attempts and resumes. Analyst decisions key on it.
+    reconcile.write_outputs(
+        result, store.path(directory), paths, include_client_export=False, results_label=plan.job_id,
+    )
     data = _authoritative(store, directory)
     document_ids = {document.source_id for document in data.documents}
     ingest_failures = {failure.source_ref for failure in data.failures if failure.reason_code == "ingest_error"}

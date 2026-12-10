@@ -36,8 +36,10 @@ PINNED_DIGEST_SONNET_ID = "claude-sonnet-5-5"
 PINNED_FIRMPAGE_SONNET_ID = "claude-sonnet-5-5"
 DIGEST_ENGINE, DIGEST_MODEL, DIGEST_EFFORT = "claude", PINNED_DIGEST_SONNET_ID, "medium"
 FIRMPAGE_ENGINE, FIRMPAGE_MODEL, FIRMPAGE_EFFORT = "claude", PINNED_FIRMPAGE_SONNET_ID, "high"
-# Digests and firm pages wait out up to three rate limits per call.
+# Digests and firm pages wait out up to three rate limits per call. Each rate
+# limit restarts the call from its initial prompt with a fresh repair budget.
 SUMMARY_RATE_LIMIT_RETRIES = 3
+SUMMARY_RATE_LIMIT_RESTARTS = True
 
 Runner = Callable[[list[str], str], object]
 
@@ -290,6 +292,7 @@ def digest_source(
         runner=runner,
         template_vars={"memory": source.memory_path.read_text(encoding="utf-8")},
         parser=parse_digest, context=context, rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
+        rate_limit_restarts=SUMMARY_RATE_LIMIT_RESTARTS,
     )
     stances = [
         {"asset_class": call["sub_asset_leaf"], "stance": rc.VIEW_WORDS[call["view"]].lower(),
@@ -385,6 +388,7 @@ def write_firm_page(
         runner=runner,
         parser=parse_firm_page, repair_format="Markdown", context=context,
         rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
+        rate_limit_restarts=SUMMARY_RATE_LIMIT_RESTARTS,
     )
     return result.payload
 

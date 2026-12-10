@@ -312,3 +312,21 @@ def test_other_stages_keep_their_rate_limit_retry(tmp_path, monkeypatch):
     assert failure is None and sorted(verdicts) == [0]
     assert len(calls) == 2 and waits == [30]
     assert _statuses(context) == ["rate_limited", "success"]
+
+
+def test_rate_limit_then_two_incomplete_responses_fail_after_three_attempts(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(llm.time, "sleep", waits.append)
+    calls = []
+
+    def runner(command, prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            raise cli_transport.RateLimited("synthetic usage limit", delay=30)
+        return subprocess.CompletedProcess(command, 0, _verdicts(0), "")
+
+    (verdicts, failure), context = _check(tmp_path, runner)
+    # The rate limit used one of the default three attempts, so a single repair remained.
+    assert verdicts == {} and failure.reason_code == "checker_error"
+    assert len(calls) == 3 and waits == [30] and calls[0] == calls[1] != calls[2]
+    assert _statuses(context) == ["rate_limited", "parse_error", "parse_error"]

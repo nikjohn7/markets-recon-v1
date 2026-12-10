@@ -2,6 +2,7 @@
 
 import csv
 import json
+import shutil
 import subprocess
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -664,3 +665,120 @@ def test_reconciliation_dispatches_only_near_leaf_judgments(tmp_path):
             )
         assert dispatch.used == 0
     assert read_calls(store) == ()
+
+
+def test_resumed_reconciliation_keeps_the_batch_identity_of_an_uninterrupted_run(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    copy = tmp_path / "uninterrupted-job"
+    shutil.copytree(job, copy)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    assert batch.status(copy).plan == frozen
+    assert batch.start(copy, authorization, runner=_FakeRunner(documents)).state.outputs_ready
+    uninterrupted = _load(copy / "reconciled/results.json")
+
+    runner = _FakeRunner(documents)
+    runner.interrupt_at = _NEAR_LEAF
+    with pytest.raises(KeyboardInterrupt):
+        batch.start(job, authorization, runner=runner)
+    runner.interrupt_at = None
+    ready = batch.resume(job, authorization, runner=runner)
+    stopped, completed = _reconcile_attempts(ready)
+    assert stopped.status == "interrupted" and completed.status == "completed"
+    resumed = _load(job / "reconciled/results.json")
+
+    # The job id, not the reconciliation attempt, labels the published results.
+    assert resumed.batch.label == uninterrupted.batch.label == frozen.job_id
+    assert resumed.batch.batch_id == uninterrupted.batch.batch_id
+    assert resumed.batch.batch_id == results.batch_id(frozen.job_id, (
+        document.document_version_id for document in resumed.documents))
+    assert _material_results(resumed) == _material_results(uninterrupted)
+    assert [record["run_id"] for record in _reconcile_records(job, completed)] == [completed.attempt_id]
+
+
+class _NearLeafMerge(_FakeRunner):
+    """Judge every near-leaf cluster as one claim on the large-cap leaf.
+
+    A cluster whose rows hold different views names the large-cap row as primary.
+    """
+
+    def __call__(self, command, prompt):
+        inputs = json.loads(prompt.rsplit("## Machine-readable inputs\n", 1)[1])
+        if "clusters" not in inputs:
+            return super().__call__(command, prompt)
+        self.calls.append(("near_leaf", tuple(row["leaf"] for cluster in inputs["clusters"] for row in cluster["rows"])))
+        verdicts = []
+        for cluster in inputs["clusters"]:
+            rows = cluster["rows"]
+            primary = next(row["row_id"] for row in rows if row["leaf"] == "US Large Cap")
+            verdicts.append({"cluster_id": cluster["cluster_id"], "groups": [{
+                "member_row_ids": [row["row_id"] for row in rows], "relationship": reconcile.NL_SAME_CLAIM,
+                "canonical_leaf": "US Large Cap",
+                "primary_row_id": primary if len({row["view"] for row in rows}) > 1 else None,
+                "reason": "The notes describe one allocation to US equities.",
+            }]})
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"clusters": verdicts}), stderr="")
+
+
+def test_near_leaf_merges_match_the_standalone_engine(tmp_path, monkeypatch):
+    documents = (
+        _Document(1, "Merged Firm"), _Document(2, "Merged Firm", leaf="US Small Cap"),
+        _Document(3, "Primary Firm"), _Document(4, "Primary Firm", leaf="US Small Cap", view="U"),
+        _Document(5, "Single Firm"),
+    )
+    manifest = _write_inputs(tmp_path / "submission", documents)
+    job = tmp_path / "job"
+    monkeypatch.chdir(tmp_path)
+    frozen = batch.plan(manifest, job)
+    assert (frozen.settings.reconcile_use_model, frozen.settings.reconcile_near_leaf,
+            frozen.settings.reconcile_qualifier_mode) == (True, True, True)
+    reconcile_model = frozen.settings.reconcile
+    runner = _NearLeafMerge(documents)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    done = batch.start(job, authorization, runner=runner)
+    assert done.state.outputs_ready and done.completed_outputs == ("reconcile", "export")
+    near_leaf_calls = [leaves for kind, leaves in runner.calls if kind == "near_leaf"]
+    assert near_leaf_calls == [("US Large Cap", "US Small Cap", "US Large Cap", "US Small Cap")]
+    actual = _load(job / "reconciled/results.json")
+
+    monkeypatch.chdir(manifest.parent)
+    standalone_runner = _NearLeafMerge(documents)
+    _, _, whole = run.run_pipeline(
+        sources=ingest.load_sources(manifest), engine="claude", run_id="whole-merge",
+        runner=standalone_runner, out_root=tmp_path / "standalone",
+        analyze_prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT,
+    )
+    paths = [whole / "output.csv"]
+    reconciled = whole / "reconciled"
+    result = reconcile.run_reconcile(
+        paths, engine=reconcile_model.engine, model=reconcile_model.model, effort=reconcile_model.effort,
+        near_leaf=True, use_llm=True, qualifier_experiment=True, runner=standalone_runner,
+        context=RecordingContext("whole-merge", whole / "reconcile-model-records", "reconcile"),
+    )
+    reconcile.write_outputs(result, reconciled, paths, include_client_export=False)
+    baseline = _load(reconciled / "results.json")
+    assert [leaves for kind, leaves in standalone_runner.calls if kind == "near_leaf"] == near_leaf_calls
+
+    material = _material_results(actual)
+    assert material == _material_results(baseline)
+    assert [(row[0], row[1], row[2], row[5]) for row in material] == [
+        ("Merged Firm", "US Large Cap", "O", "review"), ("Primary Firm", "US Large Cap", "O", "review"),
+        ("Single Firm", "US Large Cap", "O", "none"),
+    ]
+    by_firm = {row[0]: row for row in material}
+    for firm, numbers in (("Merged Firm", (1, 2)), ("Primary Firm", (3, 4))):
+        assert [spans for _, spans, *_ in by_firm[firm][-1]] == [(documents[n - 1].quote,) for n in numbers]
+    assert _failure_rows(actual) == _failure_rows(baseline)
+    assert Counter(item.reason_code for item in actual.failures) == {
+        "near_leaf_merged": 1, "near_leaf_superseded": 1,
+    }
+    _, near_leaf_rows = read_csv(job / "reconciled/reconcile-nearleaf-audit.csv")
+    assert [(row["Firm"], row["original_leaf"], row["canonical_leaf"], row["mapping_action"])
+            for row in near_leaf_rows] == [
+        ("Merged Firm", "US Large Cap", "US Large Cap", "winner"),
+        ("Merged Firm", "US Small Cap", "US Large Cap", "merged"),
+        ("Primary Firm", "US Large Cap", "US Large Cap", "winner"),
+        ("Primary Firm", "US Small Cap", "US Large Cap", "superseded"),
+    ]
+    for name in ("output.csv", "failures.csv", "pagecheck-audit.csv", "reconcile-audit.csv",
+                 "reconcile-nearleaf-audit.csv", "taxonomy-coverage-review.csv"):
+        assert read_csv(job / "reconciled" / name) == read_csv(reconciled / name)

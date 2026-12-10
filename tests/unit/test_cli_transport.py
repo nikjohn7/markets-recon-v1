@@ -323,6 +323,7 @@ def test_summary_calls_request_the_document_read_and_three_rate_limit_retries(tm
             _invoke(stage, tmp_path / stage, lambda *args: None, context)
     digest, firm_page = calls
     assert digest["rate_limit_retries"] == firm_page["rate_limit_retries"] == summarize.SUMMARY_RATE_LIMIT_RETRIES == 3
+    assert digest["rate_limit_restarts"] is firm_page["rate_limit_restarts"] is True
     assert digest["context"].document_read is not None
     assert digest["context"].document_read in digest["context"].input_files
     assert firm_page["context"].document_read is None
@@ -487,13 +488,125 @@ def test_rate_limit_retries_are_configurable_and_never_read_model_prose(tmp_path
             raise cli_transport.RateLimited("synthetic limit", 0)
         return subprocess.CompletedProcess(command, 1, "the model wrote: rate limit 429", "")
 
-    context = RecordingContext("transport", tmp_path / "records", "digest")
+    context = RecordingContext("transport", tmp_path / "records", "checker")
     with pytest.raises(RuntimeError, match="non-zero"):
         llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
-                        parser=json.loads, context=context, rate_limit_retries=3, sleep=sleeps.append)
+                        parser=json.loads, context=context, rate_limit_retries=3, max_repair_attempts=3,
+                        sleep=sleeps.append)
     assert sleeps == [1, 1, 1] and len(calls) == 4
     assert [record["status"] for record in _records(tmp_path / "records")] == [
         "rate_limited", "rate_limited", "rate_limited", "engine_error"]
+
+
+def _limited_then(*outcomes):
+    """Rate limit first, then answer with each stdout in turn; keep the prompts."""
+    prompts = []
+
+    def runner(command, prompt):
+        prompts.append(prompt)
+        if len(prompts) == 1 or outcomes[len(prompts) - 2] is None:
+            raise cli_transport.RateLimited("synthetic limit", 4)
+        return subprocess.CompletedProcess(command, 0, outcomes[len(prompts) - 2], "")
+
+    runner.prompts = prompts
+    return runner
+
+
+def test_rate_limit_retries_share_the_attempt_budget(tmp_path):
+    sleeps = []
+    runner = _limited_then(None, None, None)
+    context, reserved = _reserving_context(tmp_path)
+    with pytest.raises(cli_transport.RateLimited):
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, rate_limit_retries=3, sleep=sleeps.append)
+    assert len(runner.prompts) == 3 and len(set(runner.prompts)) == 1 and sleeps == [4, 4]
+    assert reserved == [1, 2, 3]
+    statuses = [(record["status"], record["rate_limit_wait_seconds"]) for record in _records(tmp_path / "records")]
+    assert statuses == [("rate_limited", 4), ("rate_limited", 4), ("runner_error", None)]
+
+
+def test_rate_limit_then_two_incomplete_responses_fail_after_three_attempts(tmp_path):
+    sleeps = []
+    runner = _limited_then("not json", "still not json", "{}")
+    context, reserved = _reserving_context(tmp_path)
+    with pytest.raises(llm.LLMParseError) as error:
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, sleep=sleeps.append)
+    assert len(runner.prompts) == 3 and reserved == [1, 2, 3] and sleeps == [4]
+    assert runner.prompts[0] == runner.prompts[1] != runner.prompts[2]
+    assert [record["status"] for record in _records(tmp_path / "records")] == [
+        "rate_limited", "parse_error", "parse_error"]
+    assert len(error.value.record_paths) == 3
+
+
+def test_a_call_without_repairs_is_never_retried_after_a_rate_limit(tmp_path):
+    runner = _limited_then("{}")
+    context = RecordingContext("transport", tmp_path / "records", "reconcile_near_leaf")
+    with pytest.raises(cli_transport.RateLimited):
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, max_repair_attempts=0, sleep=pytest.fail)
+    assert len(runner.prompts) == 1
+    [record] = _records(tmp_path / "records")
+    assert (record["status"], record["rate_limit_wait_seconds"]) == ("runner_error", None)
+
+
+def test_a_rate_limited_repair_resends_the_repair_prompt(tmp_path):
+    prompts = []
+
+    def runner(command, prompt):
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            raise cli_transport.RateLimited("synthetic limit", 2)
+        return subprocess.CompletedProcess(command, 0, "not json" if len(prompts) == 1 else "{}", "")
+
+    context = RecordingContext("transport", tmp_path / "records", "checker")
+    result = llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                             parser=json.loads, context=context, sleep=lambda _: None)
+    assert result.attempts == 3 and prompts[0] != prompts[1] == prompts[2]
+    assert [record["status"] for record in _records(tmp_path / "records")] == [
+        "parse_error", "rate_limited", "success"]
+
+
+def test_summary_rate_limits_restart_the_call_with_a_fresh_repair_budget(tmp_path):
+    prompts, sleeps = [], []
+    answers = ["not json", None, "not json", "not json", None, None, "{}"]
+
+    def runner(command, prompt):
+        prompts.append(prompt)
+        answer = answers[len(prompts) - 1]
+        if answer is None:
+            raise cli_transport.RateLimited("synthetic limit", 3)
+        return subprocess.CompletedProcess(command, 0, answer, "")
+
+    context, reserved = _reserving_context(tmp_path)
+    result = llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                             parser=json.loads, context=context, sleep=sleeps.append,
+                             rate_limit_retries=summarize.SUMMARY_RATE_LIMIT_RETRIES,
+                             rate_limit_restarts=summarize.SUMMARY_RATE_LIMIT_RESTARTS)
+    assert result.attempts == 7 and reserved == list(range(1, 8)) and sleeps == [3, 3, 3]
+    # Every restart sends the initial prompt again; repairs follow parse errors.
+    initial = prompts[0]
+    assert [prompt == initial for prompt in prompts] == [True, False, True, False, False, True, True]
+    assert [record["status"] for record in _records(tmp_path / "records")] == [
+        "parse_error", "rate_limited", "parse_error", "parse_error", "rate_limited", "rate_limited", "success"]
+
+
+def test_summary_rate_limits_stop_after_three_restarts_without_a_final_wait(tmp_path):
+    sleeps, calls = [], []
+
+    def runner(command, prompt):
+        calls.append(prompt)
+        raise cli_transport.RateLimited("synthetic limit", 5)
+
+    context = RecordingContext("transport", tmp_path / "records", "digest")
+    with pytest.raises(cli_transport.RateLimited):
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, sleep=sleeps.append, max_repair_attempts=0,
+                        rate_limit_retries=summarize.SUMMARY_RATE_LIMIT_RETRIES,
+                        rate_limit_restarts=summarize.SUMMARY_RATE_LIMIT_RESTARTS)
+    assert len(calls) == 4 and sleeps == [5, 5, 5]
+    assert [record["status"] for record in _records(tmp_path / "records")] == [
+        "rate_limited", "rate_limited", "rate_limited", "runner_error"]
 
 
 def test_no_rate_limit_retry_when_disabled(tmp_path):
