@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from marketsrecon import assemble, ingest, run
-from marketsrecon.batch_dispatch import BatchDispatch, CallRecord, verify_call_record
+from marketsrecon.batch_dispatch import BatchDispatch, CallRecord, read_calls, verify_call_record
 from marketsrecon.batch_plan import BatchError, BatchPlan, BatchUnit, FrozenFile, FrozenSource, file_sha256
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter, Receipt
 from marketsrecon.csvio import read_csv
@@ -38,6 +38,11 @@ class UnitCheckpoint:
     @property
     def attempt_id(self) -> str:
         return self.receipt.details["attempt_id"]
+
+    @property
+    def run_dir(self) -> Path:
+        """The sealed engine run directory that holds the unit's outputs."""
+        return self.output_csv.parent
 
 
 def _checkpoint_path(unit: BatchUnit) -> Path:
@@ -152,6 +157,35 @@ def verify_units(
             _verify_captures(store, root, unit_sources[attempt.unit_id])
         _verify_recordings(store, root, units[attempt.unit_id], reservations, sealed=False)
     return verified
+
+
+def verify_unit(store: JobStore, plan: BatchPlan, unit_id: str) -> UnitCheckpoint:
+    """Re-verify one sealed unit checkpoint, its captured inputs and model records.
+
+    Readers outside the batch writer use this before consuming a unit's run
+    directory. A unit without a verified receipt fails explicitly.
+    """
+    units = {unit.unit_id: unit for unit in plan.units}
+    if unit_id not in units:
+        raise BatchError(f"Unit is absent from the frozen batch plan: {unit_id}")
+    unit = units[unit_id]
+    by_id = {source.source_id: source for source in plan.manifest.sources}
+    sources = tuple(by_id[source_id] for source_id in unit.source_ids)
+    completed = set()
+    for attempt in store.attempts():
+        if attempt.stage == UNIT_STAGE and attempt.unit_id == unit_id:
+            if attempt.binding_sha256 != plan.sha256:
+                raise BatchError("Recorded extraction attempt does not belong to the frozen plan")
+            if attempt.status == "completed":
+                completed.add(attempt.attempt_id)
+    calls = defaultdict(list)
+    for call in read_calls(store, recover_outcomes=False):
+        if call.scope == "batch":
+            calls[call.attempt_id].append(call)
+    checkpoint = _read_checkpoint(store, plan, unit, sources, completed, calls)
+    if checkpoint is None:
+        raise BatchError(f"Missing receipt for unit: {unit_id}")
+    return checkpoint
 
 
 def _capture(frozen: FrozenFile, destination: Path) -> None:
