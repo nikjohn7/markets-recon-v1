@@ -173,7 +173,10 @@ def _write_report(out_dir: Path, report: dict[str, object], inputs: list[Path], 
     (out_dir / "export-report.md").write_text(render_report(report) + "\n" + "\n".join(lines), encoding="utf-8")
 
 
-def export(results_path: str | Path, out_dir: str | Path, *, stem: str = "output-client") -> dict[str, object]:
+def export(
+    results_path: str | Path, out_dir: str | Path, *, stem: str = "output-client",
+    published_dir: str | Path | None = None,
+) -> dict[str, object]:
     """Write client CSV/XLSX and failures from a validated results file."""
     from marketsrecon import provenance, result_projection
 
@@ -183,7 +186,14 @@ def export(results_path: str | Path, out_dir: str | Path, *, stem: str = "output
     rows, stats = client_rows_from_results(data)
     failures, _ = result_projection.failure_client_rows(data)
     report = _write_client_files(out, rows, stats, failures, stem, CLIENT_COLUMNS)
-    _write_report(out, report, [path], captured)
+    report_paths = report
+    if published_dir is not None:
+        report_paths = {
+            key: str(Path(published_dir) / Path(value).name)
+            if key in {"output_csv", "output_xlsx", "failures_csv", "failures_xlsx"} else value
+            for key, value in report.items()
+        }
+    _write_report(out, report_paths, [path], captured)
     return report
 
 

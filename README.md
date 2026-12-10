@@ -3,10 +3,9 @@
 Markets Recon extracts investment views from source documents and ties each
 view to evidence. The Python engine includes a fixed 396-leaf taxonomy,
 deterministic scoring, evidence checks, reconciliation, and spreadsheet and
-Word export. This repository is the V1 application source. The current
-checkout provides the reviewed engine and stage-level terminal commands.
-The full application and shared batch service are planned in the
-[product plan](PRODUCT_PLAN.md).
+Word export. This repository provides the Python engine, shared batch service,
+and operator and stage-level terminal commands. The application roadmap is in
+the [product plan](PRODUCT_PLAN.md).
 
 ## Install
 
@@ -19,6 +18,121 @@ python3.11 -m venv .venv
 
 The tests use synthetic inputs and fake model runners. Some PDF and HTML tests
 use PDF utilities or a Playwright browser when installed.
+
+## Process a resumable batch
+
+Set `JOB_DIR` to an absolute path for a private working directory outside the
+checkout. Save the source CSV at `$JOB_DIR/intake/sources.csv`. Each row needs a
+local Markdown file. A paired PDF is optional. A blank `pdf_file` means no PDF
+was supplied. A filled `pdf_file` must resolve to a file. Relative `local_file`
+and `pdf_file` paths resolve against the source CSV's directory, even when the
+command runs from another directory. A URL is retained for citation.
+
+```csv
+firm,date,source,url,local_file,pdf_file
+Example Capital,,Quarterly outlook,,markdown/outlook.md,pdfs/outlook.pdf
+```
+
+### Group companion documents
+
+To declare groups in the CSV, add the optional `group` column. Give related
+rows the same label and leave standalone rows blank. The order of the rows in
+the CSV sets the reading order within each group.
+
+For free-text grouping, save UTF-8 notes at `$JOB_DIR/group-notes.txt`. Put
+one grouping instruction on each nonblank line. Preview the grouping request
+before freezing the batch plan. The preview runs offline and prints the
+request hash, job ID, frozen inputs, and resolver settings.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli group preview --sources "$JOB_DIR/intake/sources.csv" --group-notes "$JOB_DIR/group-notes.txt" --job-dir "$JOB_DIR/batch"
+```
+
+After the owner reviews and approves the preview, save the owner's approval at
+`$JOB_DIR/group-approval.json`. Replace the two placeholders with the exact
+approved values. The grouping limit is one call.
+
+```json
+{
+  "job_id": "APPROVED_JOB_ID",
+  "request_sha256": "APPROVED_GROUP_REQUEST_HASH",
+  "call_limit": 1
+}
+```
+
+Set `GROUP_REQUEST_SHA256` to the approved request hash and resolve the notes.
+The command prints resolved groups, warnings, and the receipt hash. Repeating
+an approved request with a verified successful receipt reuses the receipt.
+If receipt publication stops after a successful model response is saved, repeat
+`group resolve` with the same request hash and approval to finish publication.
+Unmatched notes, dropped sources, or a stale receipt stop the workflow. If
+both the `group` column and notes are supplied, their memberships must agree.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli group resolve --request-sha256 "$GROUP_REQUEST_SHA256" --authorization "$JOB_DIR/group-approval.json" --job-dir "$JOB_DIR/batch"
+```
+
+### Freeze, authorize, and run
+
+Freeze and review the plan for the batch. If using group notes, add
+`--group-notes "$JOB_DIR/group-notes.txt"` to bind the verified grouping and
+its receipt to the plan. The batch directory is created with owner-only
+access. An existing directory must already be private or be empty and
+owner-controlled so its permissions can be tightened. The plan runs offline.
+It prints the job ID, plan hash, ordered sources and groups, implementation
+hashes, effective model and stage settings, selected outputs, and proposed
+cumulative call limit.
+Defaults come from the installed engine at plan time. By default the job
+publishes reconciled results and spreadsheet exports. Add `--reconcile-only`
+to publish reconciled results alone.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli plan --sources "$JOB_DIR/intake/sources.csv" --job-dir "$JOB_DIR/batch"
+```
+
+After the owner reviews and approves the exact plan and call limit, save the
+owner's approval at `$JOB_DIR/batch-approval.json`. Replace the string
+placeholders with the exact approved values and set `call_limit` to the
+approved integer. The limit covers all calls made for the job, including
+grouping, failed calls, repairs, retries, and resumes.
+
+```json
+{
+  "job_id": "APPROVED_JOB_ID",
+  "plan_sha256": "APPROVED_BATCH_PLAN_HASH",
+  "call_limit": 1000
+}
+```
+
+Start the approved batch with the configured model runner.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli start --authorization "$JOB_DIR/batch-approval.json" --job-dir "$JOB_DIR/batch"
+```
+
+Run status in another terminal to inspect progress offline. Its JSON shows
+job and per-source status, attempts, completed outputs, review status, output
+readiness, and calls used and remaining. The limit and remaining count are
+`null` until the batch approval is recorded.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli status --job-dir "$JOB_DIR/batch"
+```
+
+After an interruption, resume with the current approval for the same plan.
+Start and resume verify the frozen inputs, code, prompts, and taxonomy, and
+use the recorded settings. Resume reuses completed units with verified
+checkpoints and restarts incomplete units. A companion group is one unit.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli resume --authorization "$JOB_DIR/batch-approval.json" --job-dir "$JOB_DIR/batch"
+```
+
+When `state.outputs_ready` is `true`, the authoritative results are at
+`$JOB_DIR/batch/reconciled/results.json`. If export was selected, the results
+and failures have matching CSV and XLSX files under `$JOB_DIR/batch/exports`.
+A job can have ready outputs and `partially_failed` status when it accounted
+for source failures in the published results.
 
 ## Export from saved results
 
@@ -35,7 +149,7 @@ combines existing firm pages in filename order and keeps clickable source
 links. Use `--format-markdown` for nested bullets, subheadings, and inline code
 spans. Both commands run offline.
 
-## Process source documents
+## Run engine stages individually
 
 Prepare a source CSV with your own document paths. A Markdown source may have
 a paired PDF.

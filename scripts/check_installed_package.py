@@ -11,7 +11,7 @@ from marketsrecon.resources import PACKAGE_ROOT
 from marketsrecon.taxonomy import load_taxonomy
 
 
-MODULES = ("run", "reconcile", "export", "pagecheck", "pdfinventory", "preflight", "summarize")
+MODULES = ("batch_cli", "run", "reconcile", "export", "pagecheck", "pdfinventory", "preflight", "summarize")
 DEFERRED = ("eval", "crosscheck", "scout", "datefill")
 
 
@@ -46,7 +46,7 @@ def main():
     assert not any(f"marketsrecon.{name}" in sys.modules for name in DEFERRED)
     for name in MODULES:
         subprocess.run([sys.executable, "-m", f"marketsrecon.{name}", "--help"], check=True, stdout=subprocess.DEVNULL)
-    print(f"PASS: 7 CLI help entry points; 396 leaves; {len(paths)} asset constants; {len(hashes)} provenance inputs; no deferred modules")
+    print(f"PASS: {len(MODULES)} CLI help entry points; 396 leaves; {len(paths)} asset constants; {len(hashes)} provenance inputs; no deferred modules")
 
 
 if __name__ == "__main__":

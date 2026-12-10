@@ -266,11 +266,18 @@ def call_parsed(
             "estimated_api_equivalent_cost": None, "actual_expenditure": None,
         }
 
+        complete_reservation = None
+        if context.reserve_attempt is not None:
+            complete_reservation = context.reserve_attempt(context, record)
+
         def persist(status: str) -> None:
             record["status"] = status
             record["ended_at"] = datetime.now(timezone.utc).isoformat()
             record["duration_seconds"] = time.monotonic() - started
-            record_paths.append(write_attempt(context, record))
+            path = write_attempt(context, record)
+            record_paths.append(path)
+            if complete_reservation is not None:
+                complete_reservation(path, record)
 
         outbound = None
         try:
@@ -287,7 +294,10 @@ def call_parsed(
                 completed = runner.run_recorded(command, prompt, dict(input_file_hashes))
             else:
                 completed = runner(command, prompt)
-        except Exception as exc:
+        except BaseException as exc:
+            interrupted = not isinstance(exc, Exception)
+            if interrupted and complete_reservation is None:
+                raise
             record["raw_stdout"] = _text(getattr(exc, "stdout", None) or getattr(exc, "output", None))
             record["raw_stderr"] = _text(getattr(exc, "stderr", None))
             record["exception"] = {"type": type(exc).__name__, "message": str(exc)}
@@ -301,7 +311,10 @@ def call_parsed(
                 record["provider_reported_cost_usd"] = cost
             except (ValueError, TypeError, AttributeError):
                 pass  # Preserve partial streams even when their event is incomplete.
-            persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
+            if interrupted:
+                persist("interrupted")
+            else:
+                persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
             _attach_record_paths(exc, record_paths)
             raise
         record["raw_stdout"] = completed.stdout or ""
@@ -492,11 +505,20 @@ def parse_verdicts(raw_response: str) -> list[CheckVerdict]:
     return [CheckVerdict.from_mapping(item) for item in verdicts_raw]
 
 
-def parse_groups(raw_response: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+def _unique_group_fields(pairs: list[tuple[str, Any]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("group resolver response contains duplicate fields")
+    return fields
+
+
+def parse_groups(raw_response: str, *, strict: bool = False) -> tuple[list[tuple[list[str], str]], list[str]]:
     """Parse the group resolver's response: {"groups": [...], "unmatched_notes": [...]}."""
-    payload = json.loads(extract_json(raw_response))
+    payload = json.loads(extract_json(raw_response), object_pairs_hook=_unique_group_fields if strict else None)
     if not isinstance(payload, dict):
         raise ValueError("group resolver response must be a JSON object")
+    if strict and set(payload) != {"groups", "unmatched_notes"}:
+        raise ValueError("group resolver response must have groups and unmatched_notes fields")
     groups_raw = payload.get("groups")
     if not isinstance(groups_raw, list):
         raise ValueError("group resolver response must include a groups list")
@@ -504,6 +526,8 @@ def parse_groups(raw_response: str) -> tuple[list[tuple[list[str], str]], list[s
     for item in groups_raw:
         if not isinstance(item, dict):
             raise ValueError("each group must be a JSON object")
+        if strict and set(item) != {"source_ids", "note"}:
+            raise ValueError("each group must have source_ids and note fields")
         source_ids = item.get("source_ids")
         if (
             not isinstance(source_ids, list)
@@ -514,10 +538,14 @@ def parse_groups(raw_response: str) -> tuple[list[tuple[list[str], str]], list[s
         note = item.get("note", "")
         if not isinstance(note, str):
             raise ValueError("group note must be a string")
+        if strict and (not note.strip() or len(set(source_ids)) != len(source_ids)):
+            raise ValueError("group needs a note and distinct sources")
         groups.append((list(source_ids), note))
     unmatched = payload.get("unmatched_notes", [])
     if not isinstance(unmatched, list) or not all(isinstance(line, str) for line in unmatched):
         raise ValueError("unmatched_notes must be a list of strings")
+    if strict and any(not line.strip() for line in unmatched):
+        raise ValueError("unmatched notes must be nonempty")
     return groups, unmatched
 
 

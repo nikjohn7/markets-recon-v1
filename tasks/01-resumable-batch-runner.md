@@ -1,6 +1,7 @@
 # Task 01 - Shared resumable batch runner
 
-Status: Ready for offline implementation.
+Status: Implemented and independently reviewed. Synthetic acceptance passed.
+The maintainer's private engine parity check is pending.
 
 ## Implementation prompt
 
@@ -181,3 +182,46 @@ reuses and that exports read the authoritative file. Verify that tests use
 fake runners and that current engine defaults and private boundaries are
 preserved. Report specific findings on the changed code, then verify their
 resolution before integration.
+
+## Verification
+
+Ran the acceptance commands from the repository root on 2026-12-10.
+
+| Command | Outcome |
+| --- | --- |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,209 passed and 661 subtests passed, with zero failures or skips. |
+| `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 55 provenance inputs, and the absence of deferred modules. |
+
+The 105-source synthetic run sealed 102 processing units, accounted for 104
+completed sources and one explicit ingest failure, and recorded 207 injected
+model dispatches. The validated result contained 95 authoritative rows and
+9 ordered failures. The standalone whole-batch run matched the batch output
+on firm, leaf, view, confidence, review status, evidence passages, ordered
+failure rows, and stage defaults. The audited CSVs and both client CSV/XLSX
+pairs matched. A separate five-source case with interleaved companion members
+matched the authoritative content hash. A source with zero validated calls
+was included in the 105-source run. A separate zero-chunk case verified that a
+valid source could seal a checkpoint with zero model dispatches.
+
+The documented `group preview`, `group resolve`, `plan`, `start`, `status`,
+and `resume` commands were also verified from outside the source CSV's
+directory using synthetic inputs and an injected runner. The recovery checks
+verified single-writer access, reuse of sealed units, restart of interrupted
+units, resumption at publication boundaries, and cumulative limits across
+grouping and batch attempts.
+
+Independent review verified seven fixes in the integrated change. Group
+resolution rejects omitted or invented note lines and can finish interrupted
+receipt publication from a matching saved outcome under the exact approval.
+The job service secures empty owner-controlled directories and rejects unsafe
+nonempty directories. Unit sealing and reuse require verified captured inputs,
+model attempts and indexes, and typed lineage. Model records have their own
+attempt directory, leaving the source snapshot namespace available for all
+valid source IDs. Reconciliation restores whole-batch failure order and
+orders interleaved companion decisions by their eligible calls and stage.
+
+Synthetic parity covers equivalent per-decision model responses and the tested
+input failures. The standalone engine can send shared-evidence judgments for
+several sources in a single provider request. A failure of that request can
+affect every included source. The batch service confines each such request to
+its processing unit.

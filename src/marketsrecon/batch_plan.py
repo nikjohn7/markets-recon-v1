@@ -342,6 +342,9 @@ def build_units(
         for source_id in members:
             assigned[source_id] = members, group.group_id
 
+    if group_ids.intersection(positions.keys() - assigned.keys()):
+        raise BatchError("Group label conflicts with a standalone source ID")
+
     units = []
     for source in manifest.sources:
         members, group_id = assigned.get(source.source_id, ((source.source_id,), None))

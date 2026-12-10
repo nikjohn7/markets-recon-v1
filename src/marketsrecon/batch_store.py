@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import stat
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -38,7 +39,12 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _job_path(root: str | Path) -> Path:
-    path = Path(root).resolve()
+    requested = Path(root).absolute()
+    path = requested.parent.resolve() / requested.name
+    if path.name == "..":
+        path = path.parent.parent
+    if path.is_symlink():
+        raise BatchError("Job directory must not be a symbolic link")
     for candidate in {*PACKAGE_ROOT.parents, path, *path.parents}:
         if (candidate / "pyproject.toml").is_file() and (candidate / "src" / "marketsrecon").is_dir():
             if path.is_relative_to(candidate) or candidate.is_relative_to(path):
@@ -46,6 +52,34 @@ def _job_path(root: str | Path) -> Path:
     if path.exists() and not path.is_dir():
         raise BatchError("Job directory must be a directory")
     return path
+
+
+def _prepare_job_directory(path: Path) -> None:
+    owner = os.geteuid()
+    try:
+        for parent in reversed(path.parents):
+            try:
+                entry = parent.lstat()
+            except FileNotFoundError:
+                parent.mkdir(mode=0o700, exist_ok=True)
+                entry = parent.lstat()
+            if (not stat.S_ISDIR(entry.st_mode) or entry.st_uid not in {0, owner}
+                    or (entry.st_mode & 0o022 and not (entry.st_mode & stat.S_ISVTX))):
+                raise BatchError("Job directory must be below owner-controlled parent directories")
+        path.mkdir(mode=0o700, exist_ok=True)
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            entry = os.fstat(descriptor)
+            if entry.st_uid != owner:
+                raise BatchError("Job directory must be owned by the current user")
+            if entry.st_mode & 0o077:
+                if entry.st_mode & 0o022 or (os.listdir(descriptor) and os.fstat(descriptor).st_mode & 0o077):
+                    raise BatchError("Job directory must be private or an empty owner-controlled directory")
+                os.fchmod(descriptor, 0o700)
+        finally:
+            os.close(descriptor)
+    except OSError as exc:
+        raise BatchError("Cannot establish a private job directory") from exc
 
 
 def _relative_name(path: str | Path) -> str:
@@ -120,7 +154,7 @@ class JobStore:
 
     @contextmanager
     def writer(self) -> Iterator[JobWriter]:
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _prepare_job_directory(self.root)
         with self.path(".writer.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
