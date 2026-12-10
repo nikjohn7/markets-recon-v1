@@ -12,7 +12,8 @@ the operator command will share a persisted batch service.
 
 ## Recent Changes
 
-- 2026-12-10: Added handoff-grade repository rules to AGENTS.md and CLAUDE.md: no machine-specific paths, no references outside this repository, outcome-only private checks, no AI attribution, and a pre-commit leak scan. Revised Task 01 (per-group checkpoints with ungrouped sources as groups of one, manifest-relative paths, plan-bound authorization with a generous call limit, companion groups from a `group` column or frozen group notes) and moved summaries to a new Task 02.
+- 2026-12-10: Defined the client handoff history audit, documented scans for staged changes and commit messages, and used external job paths in the export examples.
+- 2026-12-10: Specified per-group batch recovery, separately authorized group-note resolution, frozen dispatch settings, and receipt checks before binding.
 - 2026-12-10: Seeded the reviewed engine and added the app plan, shared agent guidance, and first implementation brief.
 
 ## Next / Open

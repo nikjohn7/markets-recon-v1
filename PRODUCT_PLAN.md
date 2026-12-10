@@ -53,8 +53,8 @@ reviewed result and regenerate or withhold summaries after material changes.
 1. [Shared resumable batch runner](tasks/01-resumable-batch-runner.md).
    Prove the complete operator workflow with synthetic data, including
    interrupted runs and explicit source failures, through reconciliation and
-   export. The same command can run an owner-authorized live batch with the
-   engine's current model setup.
+   export. The same command can run an owner-authorized live batch using the
+   engine settings captured in the frozen plan.
 2. [Batch summaries and binder](tasks/02-batch-summaries.md). Add the
    selectable digest, firm-page, and binder stages to the batch service, tied
    to the authoritative results version.
@@ -78,5 +78,5 @@ Release work preserves the existing evidence and result contracts. Test new
 behavior with synthetic sources. The maintainer also runs a private engine
 parity check against earlier saved outputs after work that changes or newly
 drives the engine. Its inputs stay outside this repository. Task briefs record
-only its date and pass or fail counts, and a missing or changed input counts
-as a failure.
+only its command name, date, and pass and fail counts. A missing or changed
+input counts as a failure.

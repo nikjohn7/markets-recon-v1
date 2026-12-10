@@ -66,12 +66,9 @@ VERDICT_DISTINCT = "distinct_claims"
 VERDICT_NEEDS_HUMAN = "needs_human"
 VALID_SCOPE_VERDICTS = frozenset({VERDICT_SAME_CLAIM, VERDICT_DISTINCT})
 
-# The client's conflict rule (2026-12-09) for rows on one firm and leaf whose
-# views differ. The newest document decides when every row is dated; two rows
-# give UNCERTAIN; three or more give the most common view.
-#
-# Owner defaults the client did not state. Change one only with a recorded
-# owner decision (tasks/34-client-conflict-rule.md).
+# The exact-leaf conflict rule is documented under "Resolution and
+# conflicting views" in docs/RESULTS_CONTRACT.md. Changes to these defaults
+# require a recorded owner decision.
 TIE_VIEW = "UNCERTAIN"  # a tie for most common view
 UNCERTAIN_COUNTS_AS_VOTE = True  # UNCERTAIN rows count toward the most common view
 RECENCY_REQUIRES_EVERY_DATE = True  # one undated row blocks the recency step
@@ -791,10 +788,8 @@ def _decide_recorded_key(firm: str, leaf: str, members: list[Row], scope: Verdic
     failures: list[ReconcileFailure] = []
 
     def keep_all(action: str) -> KeyDecision:
-        """needs_human / distinct: every row survives, flagged for review, each
-        noting the other surviving view(s) on the same asset. Client feedback
-        (2026-10): a same-firm, same-asset contradiction must never read as a
-        clean call - the reader sees both rows and why both stand."""
+        """Keep all rows, flag each for review, and explain why the rows
+        remain visible."""
         for row in members:
             out = dict(row.raw)
             if (row.review_flag or "none") == "none":

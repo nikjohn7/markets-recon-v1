@@ -31,43 +31,60 @@ implement them here.
   directory. A row needs a local input for this workflow. Preserve any URL as
   citation metadata. Validate identities, duplicate entries, missing inputs,
   and private output paths before dispatch.
-- Provide plan, start, status, and resume operations through the Python service
-  and a thin CLI. Document their exact commands. Keep the parent job and
-  attempt records durable so a future worker can query state after restart.
+- Provide plan, start, status, resume, and group resolution operations through
+  the Python service and a thin CLI. Document their exact commands. Keep the
+  parent job and attempt records durable so a future worker can query state
+  after restart.
 - Freeze the ordered source manifest, relevant document and companion input
   bytes, effective stage and model settings, selected outputs, code, prompts,
-  and taxonomy. Associate the run with this plan and its hash. Plan and
-  status run offline.
+  and taxonomy. Resolve omitted settings from the existing engine defaults at
+  plan freeze and record the effective values for each selected stage. Associate
+  the run with this plan and its hash. Plan and status run offline.
 - Support companion groups, whose documents are read together. An optional
   `group` column in the source CSV is the documented way to declare them:
   rows with the same label form one group, and a blank label means the source
   stands alone. Operators may instead supply free-text group notes. Rows in a
   group keep their manifest order, which sets the order the engine reads them.
-- Group notes need one model call to resolve. Run it once as its own
-  authorized grouping step before extraction, using the engine's existing
-  resolver, prompt, and defaults. Save the resolved groups and their warnings,
-  show them in the plan preview, and freeze them into the plan. Extraction
-  and resume use the frozen groups and never resolve the notes again. A failed
-  resolution, an unmatched note, or a dropped source stops the job with an
-  explicit error instead of running ungrouped. A plan that supplies both a
-  `group` column and notes is valid only when they resolve to the same groups;
-  otherwise it fails with an explicit input error.
+- Resolve group notes in a separate service and CLI operation before freezing
+  the batch plan. Preview an offline grouping request that hashes the ordered
+  manifest, resolver source fields, notes bytes, resolver code and prompt,
+  effective engine, model and effort, and a one-call limit. Resolve omitted
+  settings from the engine's existing resolver defaults. Require separate
+  owner authorization recorded for the job and bound to the exact request
+  hash. Verify the frozen request and reserve its call under the job's
+  single-writer guard. Invoke the existing resolver in a batch mode with
+  repairs disabled to enforce the one-attempt limit. Preserve the attempt,
+  outcome, resolved groups and warnings in a private receipt bound to the
+  request hash. Reuse a successful receipt after verifying it against the
+  request and recorded attempt.
+- For jobs with notes, the offline plan preview requires a verified matching
+  receipt. Show the groups and warnings and bind them and the receipt hash to
+  the final plan. Extraction and resume use the frozen groups. Fail explicitly
+  for a missing, failed or stale resolution, an unmatched note, or a dropped
+  source. If the `group` column and notes are both supplied, their group
+  memberships must agree.
 
 ## Authorization and limits
 
-- Before any dispatch or resume, require an owner authorization record bound
-  to the exact plan hash. Pass it through the job service. A missing or
-  mismatched authorization stops dispatch before any model call.
+- Before starting or resuming batch processing, require owner authorization
+  recorded for the job and bound to the exact final plan hash. Pass it through
+  the job service. A missing or mismatched authorization stops batch processing
+  before any model call.
 - The authorization sets a cumulative model-call limit that covers every
-  attempt, including resumes. The limit exists to stop a runaway job, not to
-  ration normal work. The plan proposes a generous default: enough for every
+  attempt, including prior grouping dispatches for the job, failed attempts,
+  repairs, retries, and resumes. Record each call reservation before dispatch.
+  On start and resume, include the recorded grouping count in the calls used
+  and stop before the next dispatch if the limit is exhausted. The plan
+  proposes a generous default that covers grouping and enough calls for every
   source to run in full at least twice, with the engine's normal repairs and
   retries. The owner can raise it. Show used and remaining calls in status.
 - There is no spend limit in this task. Record any reported usage and cost
   with each attempt and store missing usage as unknown.
-- A live dispatch uses the engine's current default model runner and settings.
+- Live dispatch uses the existing engine runner. Start and resume pass the
+  frozen settings explicitly. If those settings or the frozen inputs, code,
+  prompts or taxonomy cannot be verified and used, fail before dispatch.
   Tests inject a fake runner through the same service path. Live dispatch is
-  not part of this task's acceptance.
+  outside this task's acceptance.
 
 ## Processing and recovery
 
@@ -121,12 +138,19 @@ Add focused synthetic tests through the service and operator CLI.
   fail visibly and that incomplete outputs cannot appear ready.
 - Use a fake dispatcher to verify that missing or mismatched authorization and
   an exhausted cumulative call limit stop a dispatch, including after a resume.
+  Verify the grouping dispatch reduces the allowance at start and resume.
+- Change the defaults supplied to the plan builder after freeze and verify
+  start and resume use the recorded settings. Verify a recorded setting that
+  cannot be honored stops dispatch.
 - Run a batch with companion groups declared by the `group` column, and
-  another declared by notes resolved through a fake runner. Verify the frozen
-  grouping is shown in the plan, reused on resume without another resolver
-  call, and that an interruption inside a group restarts only that group.
-  Verify a failed or partial resolution and a column that disagrees with the
-  notes fail explicitly.
+  another declared by notes resolved through a fake runner. Verify plan and
+  status make zero calls and grouping makes one recorded call only with
+  matching authorization. Repeating a successful grouping request reuses
+  the verified receipt with zero new calls. Verify the frozen grouping is
+  shown in the plan and reused on resume with zero resolver calls. Confirm
+  an interruption inside a group restarts only that group. Verify a malformed
+  response uses one attempt and fails explicitly. Verify a partial or stale
+  resolution and a column that disagrees with the notes also fail explicitly.
 - Resolve relative inputs against the source CSV when invoked from another
   directory, with Markdown and PDF files in separate folders.
 - Process the same synthetic inputs through the existing engine stages in one
@@ -141,9 +165,11 @@ Add focused synthetic tests through the service and operator CLI.
 ```
 
 Run the private engine parity check described in
-[the product plan](../PRODUCT_PLAN.md#maintainer-verification) and record its
-date and outcome here. Record commands, outcomes, and any open decisions here
-before marking the task complete.
+[the product plan](../PRODUCT_PLAN.md#maintainer-verification). Record only its
+command name, date, and pass and fail counts here. Keep details and open
+decisions from the private check in private maintainer notes. Record the
+synthetic acceptance commands, outcomes, and open implementation decisions
+here before marking the task complete.
 
 ## Independent review prompt
 

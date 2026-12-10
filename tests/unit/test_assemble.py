@@ -1640,7 +1640,7 @@ def _long_snapshot(text: str) -> str:
 
 
 class StructuredCommentaryTest(unittest.TestCase):
-    """Client feedback 2026-10: structured columns, no HTML offsets, client twin."""
+    """Structured commentary, shared evidence and reviewer-facing exports."""
 
     @classmethod
     def setUpClass(cls) -> None:

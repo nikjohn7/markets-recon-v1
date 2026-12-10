@@ -41,9 +41,16 @@ digest logic:
 - Resume reuses verified digests and restarts incomplete ones in a new
   attempt, preserving earlier attempts and receipts. Summary model calls count
   against the job's cumulative call limit and need the plan's authorization.
-- A changed results file invalidates downstream summaries. Mark all requested
-  outputs ready only after each selected stage has published verified
-  artifacts.
+- Immediately before building or reusing a binder, validate the current
+  authoritative `results.json` with `results.load_results`. Verify the
+  reconciliation receipt and the receipts for the full expected digest and
+  firm-page sets against the plan, the validated `content_sha256`, and their
+  artifact hashes. Pass `bind_pages` a directory containing exactly the
+  verified firm pages as its Markdown inputs. Report a validation failure
+  explicitly and withhold the binder.
+- A changed authoritative results version invalidates downstream summaries.
+  Mark all requested outputs ready only after each selected stage has
+  published verified artifacts.
 
 ## Acceptance
 
@@ -55,6 +62,13 @@ digest logic:
   status stays unset. Resume and prove finished digests make no new calls.
 - Remove a source's work folder and confirm the digest stage fails explicitly
   without reading from the invocation directory.
+- After firm pages publish, change the authoritative results and resume at
+  binding. Test both an invalid edit that leaves the recorded content hash
+  unchanged and a valid replacement with a different content version. Verify
+  the service reports the failure, withholds the binder, and leaves outputs
+  unready. Verify the same behavior if a receipted firm page changes or an
+  expected firm page and its receipt are both missing. Verify any extra
+  Markdown page is excluded from the binder's inputs.
 - Confirm an exhausted call limit or missing authorization stops summary
   dispatch.
 

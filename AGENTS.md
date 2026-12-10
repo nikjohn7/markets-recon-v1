@@ -6,10 +6,10 @@ task brief in that order. Follow the task's scope and acceptance checks.
 
 ## Handoff-grade repository
 
-This repository and its full Git history are delivered to the client. Every
-tracked file, commit message, branch name, tag, and pull request must be fit
-for the client to read. These rules apply to every change, with no exceptions
-for drafts, tests, or comments.
+The client receives the application source and its reviewed Git history.
+Every tracked file, commit message, branch name, tag, and pull request must
+be fit for the client to read. Apply these rules to every change, including
+drafts, tests, and comments.
 
 - **Self-contained.** The repository must make sense on its own. Reference only
   files in this repository, public documentation, or a named environment
@@ -22,31 +22,45 @@ for drafts, tests, or comments.
 - **No references to work outside this repository.** Do not mention earlier
   repositories, prototypes, private archives, earlier task numbers, earlier
   commits, private run IDs, batch names, or internal decision logs. State the
-  behavior and its reason directly. "The client's conflict rule" is fine;
-  "Task 34" or "client decision 10" is not.
+  behavior and its reason directly. Numbered task references must point to a
+  brief in `tasks/`.
 - **No client or private data.** Client documents, excerpts, source lists,
   run outputs, recorded model responses, credentials, and private regression
   fixtures stay outside Git. Synthetic test text must not quote client material.
 - **Reviewed content only.** Do not copy code, prompts, documents, or fixtures
   from another repository unless a task brief authorizes and reviews it.
-- **Private checks report outcomes only.** A maintainer check that depends on
-  private material is recorded here by command name, date, and pass or fail
-  counts. Its paths, fixture names, and contents stay out of the repository.
-- **No AI attribution.** No AI co-author trailers, "generated with" lines, or
-  tool attribution in commits, pull requests, comments, or files.
-- **History is permanent.** Once pushed, history is not rewritten. Check each
-  commit before it is pushed.
+- **Private checks report outcomes only.** Record a maintainer check that
+  depends on private material in its task brief by command name, date, and
+  pass and fail counts. Its paths, fixture names, and contents stay outside
+  the repository.
+- **No AI attribution.** Omit AI co-author trailers and credit to AI tools in
+  commits, pull requests, comments, and files.
+- **History is permanent.** Check each commit before it is pushed and preserve
+  published history. Before client handoff, audit all refs the client will
+  receive and every reachable commit, including commits that predate these
+  rules. If published history fails the audit, prepare a separate delivery
+  repository with corrected history and audit it before handoff.
 
-Before every commit, scan the staged change and the message. Fix every
-genuine hit. Expected hits are the scan pattern itself, test assertions that
-guard against leaks, and references to a brief that exists in `tasks/`:
+Before every commit, set `COMMIT_MESSAGE_FILE` to the file containing the
+proposed message. Scan the staged additions and the message, then fix every
+genuine hit. The scan rules, synthetic test values, and references to an
+existing brief in `tasks/` can produce expected matches. Review both the diff
+and the message for any policy violations the patterns miss.
 
 ```sh
-git diff --cached -U0 | grep -nE '^\+.*(/Users/|/home/|[A-Za-z]:\\|file://|\b[Tt]ask ?[0-9]+\b|client decision)'
+handoff_paths='(^|[^[:alnum:]_./$~}-])(/(Users|home|root|tmp|private|var|mnt|media|Volumes|run/(media|user)|workspaces?|opt|srv|etc)(/|[^[:alnum:]_.-]|$)|[[:alpha:]]:[/\\]|~[[:alnum:]_.-]*/|\\\\)|file://'
+handoff_refs='(^|[^[:alnum:]_])task[[:space:]]*[0-9]+([^[:alnum:]_]|$)|client[[:space:]]+decision[[:space:]]+[0-9]+'
+handoff_credit='co-authored-by:|generated[[:space:]]+(with|by|using)([[:space:]]|$)|AI[-[:space:]](assisted|generated)'
+handoff_tools='ChatGPT|Claude|Codex|Copilot|Cursor|Gemini|OpenAI|Anthropic'
+handoff_tool_credit="((written|authored|built|made|created|assisted|powered)[[:space:]]+(with|by|using)|authors?[[:space:]]*:).*($handoff_tools)"
+handoff_pattern="$handoff_paths|$handoff_refs|$handoff_credit|$handoff_tool_credit"
+
+git diff --cached --no-color --no-ext-diff -U0 | sed -n 's/^+//p' | grep -inE "$handoff_pattern"
+grep -inE "$handoff_pattern" < "$COMMIT_MESSAGE_FILE"
 ```
 
-Also confirm the commit message has no AI attribution trailer. Private
-maintainer notes may live in a gitignored `*.local` file in the checkout.
+Private maintainer notes may live in a gitignored `*.local` file in the
+checkout.
 
 ## Product contracts
 
