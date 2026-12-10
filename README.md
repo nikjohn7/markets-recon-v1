@@ -190,8 +190,12 @@ limit.
 }
 ```
 
-Start the approved summary run with the configured model runner. Missing or
-mismatched approval stops the run before any model call.
+Start the approved summary run with the configured model runner. Start runs
+only a queued summary plan; after it has started, use resume. Missing or
+mismatched approval stops the run before any model call. When the call limit
+is exhausted, the run stops with an error, and resume makes no further call
+until the owner approves a higher limit for the same summary plan. An
+interrupted command exits with status 130 and keeps the finished work.
 
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli summary start --summary client-binder --authorization "$JOB_DIR/summary-approval.json" --job-dir "$JOB_DIR/batch"
@@ -201,7 +205,8 @@ Run status in another terminal to inspect progress offline. Its JSON shows
 the summary state and output readiness, the selected stages, each stage's
 status with completed and expected counts, each digest, firm page, and binder
 item, attempts, completed stages, verified output paths by stage, any batch
-binding error, and calls used and remaining. Pending stages show `queued`;
+binding error, and calls used, the approved limit, and calls remaining.
+Pending stages show `queued` and the stage in progress shows `running`;
 failed and interrupted stages show `failed` and `interrupted`. The limit and
 remaining count are `null` until the summary approval is recorded.
 
@@ -224,16 +229,24 @@ earlier attempts.
 Summary records and outputs live under
 `$JOB_DIR/batch/summaries/client-binder/`. When `state.outputs_ready` is
 `true`, every selected stage has published verified outputs, and the
-`outputs` field of status lists their paths: digest JSON files, firm page
-Markdown files, and the Word binder.
+`outputs` field of status lists their absolute paths: digest JSON files, firm
+page Markdown files, and the Word binder.
 
 A summary run and batch processing cannot run at the same time. Batch start
 and resume refuse while a summary run for the batch is running, and summary
-plan, start, and resume refuse while the batch is running. If the batch's
-authoritative results change after the summary plan is frozen, the summary
-plan is stale. Status reports it in `binding_error` and withholds output
-readiness, and start and resume fail. Freeze a new summary plan under a new
-summary ID.
+plan, start, and resume refuse while the batch is running.
+
+If the batch's authoritative results change after the summary plan is
+frozen, the summary plan is stale. Status still succeeds, reports the reason
+in `binding_error`, lists no outputs, and withholds output readiness. Start
+and resume fail without a model call and never build the binder. A new
+summary plan, under a new summary ID, can be frozen only when the batch's
+results again verify against its publication receipts.
+
+Status and resume also verify every published summary receipt and its
+artifacts. If a digest, firm page, or binder from a completed attempt, or its
+receipt, is changed or missing, both commands fail with an explicit error
+naming the item, and resume makes no model call.
 
 ## Export from saved results
 
