@@ -1,7 +1,7 @@
 # Task 01 - Shared resumable batch runner
 
-Status: Implemented and independently reviewed. Synthetic acceptance passed.
-The maintainer's private engine parity check is pending.
+Status: Complete. Implemented and independently reviewed. Synthetic acceptance
+and the private engine parity check passed.
 
 ## Implementation prompt
 
@@ -219,6 +219,9 @@ model attempts and indexes, and typed lineage. Model records have their own
 attempt directory, leaving the source snapshot namespace available for all
 valid source IDs. Reconciliation restores whole-batch failure order and
 orders interleaved companion decisions by their eligible calls and stage.
+
+The private engine parity check described in the product plan ran against
+this change on 2026-12-10: 24 passed, 0 failed.
 
 Synthetic parity covers equivalent per-decision model responses and the tested
 input failures. The standalone engine can send shared-evidence judgments for
