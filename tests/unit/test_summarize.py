@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from docx import Document
 from marketsrecon import results as rc, summarize
 from marketsrecon.recording import RecordingContext
 from marketsrecon.source_records import SourceRecords, source_records_json
-from marketsrecon.summarize import bind_pages, parse_firm_page
+from marketsrecon.summarize import SummarizeError, bind_pages, parse_firm_page, verify_binder_document
 from tests.results_support import SyntheticBuilder, synthetic_results
 
 
@@ -374,6 +375,80 @@ class BinderTests(unittest.TestCase):
             a = bind_pages(pages, tmp / "a.docx")
             b = bind_pages(pages, tmp / "b.docx")
             self.assertEqual(self._document_xml(a), self._document_xml(b))
+
+
+_BINDER_PAGES = {
+    "alpha.md": "# Alpha\n\nFraming with `code`.\n\n## Allocation\n### Credit\n- Main point\n  - Nested **point**\n\n"
+                "## Sources\n- [Alpha note](https://example.test/alpha)\n- Untitled note\n",
+    "beta.md": "# Beta\n\n## Equities\n1. Numbered step\n\n## Sources\n- [Beta note](http://example.test/beta)\n",
+}
+
+
+def _bound(tmp_path, *, title="Synthetic binder", format_markdown=True, pages=None):
+    directory = tmp_path / "pages"
+    directory.mkdir(exist_ok=True)
+    for name, text in (pages or _BINDER_PAGES).items():
+        (directory / name).write_text(text, encoding="utf-8")
+    binder = bind_pages(directory, tmp_path / "out" / "binder.docx", title=title, format_markdown=format_markdown)
+    return binder, directory
+
+
+@pytest.mark.parametrize("title", [None, "Synthetic binder"])
+@pytest.mark.parametrize("format_markdown", [True, False])
+def test_a_bound_binder_passes_verification(tmp_path, title, format_markdown):
+    binder, pages = _bound(tmp_path, title=title, format_markdown=format_markdown)
+    verify_binder_document(binder, pages, title=title, format_markdown=format_markdown, expected_pages=2)
+
+
+def _add_page_break(binder):
+    document = Document(str(binder))
+    document.add_page_break()
+    document.save(str(binder))
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda binder, pages: {"title": "Another title"}, "differs from the requested title"),
+    (lambda binder, pages: {"title": None}, "differs from the requested title"),
+    (lambda binder, pages: {"expected_pages": 3}, "2 firm pages bound, 3 expected"),
+    (lambda binder, pages: (pages / "beta.md").rename(pages / "0-beta.md") and {}, "firm headings"),
+    (lambda binder, pages: (pages / "beta.md").write_text("Beta\n## Sources\n", encoding="utf-8") and {},
+     "does not open with an `# ` firm heading"),
+    (lambda binder, pages: _add_page_break(binder) or {}, "page breaks"),
+])
+def test_a_binder_that_differs_from_its_pages_fails_verification(tmp_path, change, problem):
+    binder, pages = _bound(tmp_path)
+    options = {"title": "Synthetic binder", "format_markdown": True, "expected_pages": 2}
+    options.update(change(binder, pages))
+    with pytest.raises(SummarizeError, match=f"binder failed verification: .*{re.escape(problem)}"):
+        verify_binder_document(binder, pages, **options)
+
+
+@pytest.mark.parametrize("pages, problem", [
+    ({**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note](ftp://example.test/beta)\n"},
+     "source hyperlinks are not http(s) links"),
+    ({**_BINDER_PAGES, "beta.md": "# Beta\n\nSee [the appendix](https://example.test/a).\n\n## Sources\n"},
+     "Markdown markers remain"),
+    ({**_BINDER_PAGES, "beta.md": "# Beta\n\nAn unbalanced **marker stays.\n\n## Sources\n"},
+     "Markdown markers remain"),
+])
+def test_a_binder_with_bad_links_or_markdown_leftovers_fails_verification(tmp_path, pages, problem):
+    binder, directory = _bound(tmp_path, pages=pages)
+    with pytest.raises(SummarizeError, match=re.escape(problem)):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+def test_markdown_leftovers_are_checked_only_when_formatting_is_on(tmp_path):
+    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\nAn unbalanced **marker stays.\n\n## Sources\n"}
+    binder, directory = _bound(tmp_path, pages=pages, format_markdown=False)
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=False, expected_pages=2)
+
+
+def test_a_dropped_source_hyperlink_fails_verification(tmp_path):
+    binder, pages = _bound(tmp_path)
+    (pages / "beta.md").write_text(
+        _BINDER_PAGES["beta.md"] + "- [Extra note](https://example.test/extra)\n", encoding="utf-8")
+    with pytest.raises(SummarizeError, match="source hyperlinks differ"):
+        verify_binder_document(binder, pages, title="Synthetic binder", format_markdown=True)
 
 
 if __name__ == "__main__":

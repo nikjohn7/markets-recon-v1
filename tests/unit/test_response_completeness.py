@@ -1,6 +1,7 @@
 """Incomplete stage responses are repaired; once repairs run out the stage's
 existing failed-call outcome applies. Synthetic inputs and fake runners only."""
 import json
+from dataclasses import replace
 import subprocess
 from types import SimpleNamespace
 
@@ -271,6 +272,36 @@ def test_nearleaf_complete_response_is_unchanged(tmp_path, views, raw):
     direct = reconcile.apply_cluster(clusters[0], expected, taxonomy)
     assert (applied.emit, applied.action_bucket, applied.failures) == (direct.emit, direct.action_bucket,
                                                                         direct.failures)
+
+
+def _exact_distinct(clusters):
+    """Mark both rows as stances the exact pass kept distinct."""
+    [cluster] = clusters
+    rows = tuple(replace(row, distinct_decisions=frozenset({"exact-distinct"})) for row in cluster.rows)
+    return [replace(cluster, rows=rows)]
+
+
+@pytest.mark.parametrize("views, incomplete, repairs", [
+    # Different views: a merge must name a primary among its members, even for
+    # rows that apply time later keeps distinct because the exact pass did.
+    (("O", "U"), _nearleaf((0, _merge())), True),
+    # One view: a merge needs no primary, so the response is accepted as given.
+    (("O", "O"), _nearleaf((0, _merge())), False),
+])
+def test_nearleaf_primary_rule_ignores_exact_distinctions(tmp_path, views, incomplete, repairs):
+    clusters = _exact_distinct(_cluster(views))
+    complete = _nearleaf((0, _merge(primary=0)))
+    runner = _runner(incomplete, complete)
+    verdicts = _judge_nearleaf(tmp_path, runner, clusters)
+    assert len(runner.prompts) == (2 if repairs else 1)
+    if repairs:
+        assert "primary_row_id" in runner.prompts[1]
+    assert not verdicts[0].failed
+    decision = reconcile.apply_cluster(clusters[0], verdicts[0], load_taxonomy())
+    # Apply time still keeps the exact pass's distinct stances apart.
+    assert decision.action_bucket == "kept"
+    assert all(row is not None for row in decision.emit.values()) and len(decision.emit) == 2
+    assert [group.member_row_ids for group in decision.applied_groups] == [(0,), (1,)]
 
 
 # --------------------------------------------------------------------------- #

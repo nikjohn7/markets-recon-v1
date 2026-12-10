@@ -352,11 +352,12 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
     actual = _load(job / "reconciled/results.json")
 
     monkeypatch.chdir(manifest.parent)
+    # The standalone engine runs the frozen plan's extraction profile.
     _, _, whole = run.run_pipeline(
-        sources=ingest.load_sources(manifest), engine="claude", run_id="whole-audit",
+        sources=ingest.load_sources(manifest), run_id="whole-audit",
         resolved_group_map={document.source_id: document.group for document in documents},
         runner=_FakeRunner(documents), out_root=tmp_path / "standalone",
-        analyze_prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT,
+        **frozen.settings.pipeline_options(),
     )
     paths = [whole / "output.csv"]
     reconciled = whole / "reconciled"
@@ -373,6 +374,7 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
     ]
     assert _material_results(actual) == _material_results(baseline)
     assert _failure_rows(actual) == _failure_rows(baseline)
+    assert _stage_settings(actual) == _stage_settings(baseline)
     assert [document.document_version_id for document in actual.documents] == [
         document.document_version_id for document in baseline.documents
     ]
@@ -742,10 +744,11 @@ def test_near_leaf_merges_match_the_standalone_engine(tmp_path, monkeypatch):
 
     monkeypatch.chdir(manifest.parent)
     standalone_runner = _NearLeafMerge(documents)
+    # The standalone engine runs the frozen plan's extraction profile.
     _, _, whole = run.run_pipeline(
-        sources=ingest.load_sources(manifest), engine="claude", run_id="whole-merge",
+        sources=ingest.load_sources(manifest), run_id="whole-merge",
         runner=standalone_runner, out_root=tmp_path / "standalone",
-        analyze_prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT,
+        **frozen.settings.pipeline_options(),
     )
     paths = [whole / "output.csv"]
     reconciled = whole / "reconciled"
@@ -760,6 +763,7 @@ def test_near_leaf_merges_match_the_standalone_engine(tmp_path, monkeypatch):
 
     material = _material_results(actual)
     assert material == _material_results(baseline)
+    assert _stage_settings(actual) == _stage_settings(baseline)
     assert [(row[0], row[1], row[2], row[5]) for row in material] == [
         ("Merged Firm", "US Large Cap", "O", "review"), ("Primary Firm", "US Large Cap", "O", "review"),
         ("Single Firm", "US Large Cap", "O", "none"),

@@ -12,6 +12,7 @@ from marketsrecon import batch, batch_plan, results, run
 from marketsrecon.batch_dispatch import read_calls
 from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import JobBusy, JobStore
+from marketsrecon.batch_units import verify_recordings
 
 
 def _inputs(tmp_path, titles, *, firm="Synthetic Firm"):
@@ -311,3 +312,26 @@ def test_source_id_model_records_has_separate_recording_and_snapshot_directories
     assert (job / engine_source / "chunks.json").is_file()
     assert (job / engine_source / "ingest_meta.json").is_file()
     assert (job / call.record_path).is_file()
+
+
+@pytest.mark.parametrize("sealed, index_optional, accepted", [
+    (False, False, True),  # an unsealed attempt may stop before its first call
+    (True, False, False),  # a sealed unit needs its recording index
+    (True, True, True),  # a reconciliation that made no near-leaf call opens no index
+])
+def test_sealed_attempt_without_calls_needs_an_index_unless_reconciliation_allows_it(
+    tmp_path, sealed, index_optional, accepted,
+):
+    store = JobStore(tmp_path / "job")
+    root = Path("work/attempt")
+    store.path(root / "model-records").mkdir(parents=True)
+
+    def verify():
+        return verify_recordings(store, root, (), sealed=sealed, label="synthetic attempt",
+                                 check=lambda record: None, index_optional_without_calls=index_optional)
+
+    if accepted:
+        assert verify() == {}
+    else:
+        with pytest.raises(BatchError, match="Cannot verify model recording artifacts for synthetic attempt"):
+            verify()

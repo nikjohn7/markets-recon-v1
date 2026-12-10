@@ -142,6 +142,9 @@ def _verify_reconcile_recordings(
     verify_recordings(
         store, _attempt_directory(attempt), calls, sealed=sealed,
         label=f"reconciliation attempt: {attempt.attempt_id}", check=check,
+        # A reconciliation with no near-leaf cluster makes no model call and
+        # writes no recording index; a unit's verification stays strict.
+        index_optional_without_calls=True,
     )
 
 

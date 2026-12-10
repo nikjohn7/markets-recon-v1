@@ -346,3 +346,24 @@ def test_the_binder_is_formatted_unless_the_plan_turns_formatting_off(completed,
     )
     for paragraph in expected:
         assert paragraphs.count(paragraph) == len(RICH_FIRMS)
+
+
+class _UnlinkedMarkdownRunner(SummaryRunner):
+    """Answers firm pages whose prose keeps a Markdown link the binder cannot format."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        return page.replace("## Sources", "See [the appendix](https://example.test/appendix).\n\n## Sources", 1)
+
+
+def test_a_binder_that_fails_verification_stops_before_sealing(completed):
+    plan = _plan(completed, title="Example outlook binder")
+    with pytest.raises(BatchError, match="Binder stage stopped before sealing: .*Markdown markers remain"):
+        batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
+                            runner=_UnlinkedMarkdownRunner())
+    progress = batch.summary_status(completed.job_dir, plan.summary_id)
+    [binder_attempt] = [attempt for attempt in progress.attempts if attempt.stage == "binder"]
+    assert binder_attempt.status == "failed" and "binder failed verification" in binder_attempt.error
+    assert not (completed.job_dir / "summaries" / plan.summary_id / "checkpoints/binder.json").exists()
+    assert not progress.state.outputs_ready and "binder" not in progress.completed_stages

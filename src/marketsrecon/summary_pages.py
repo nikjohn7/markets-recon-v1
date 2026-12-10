@@ -17,7 +17,9 @@ digest receipt in plan order.
 
 The binder runs `summarize.bind_pages` under `work/binder/<attempt_id>/` over
 a `pages/` directory that holds exact copies of the verified firm pages and
-nothing else, writing `output/binder.docx`. Its receipt at
+nothing else, writing `output/binder.docx`. The stage seals a binder only
+after `summarize.verify_binder_document` confirms its structure against those
+pages. Its receipt at
 `checkpoints/binder.json` carries `receipt_details(plan, attempt_id,
 firm_page_receipts=[[page, sha256], ...])` in plan order.
 """
@@ -475,6 +477,14 @@ def run_binder_stage(
         if Path(written).absolute() != writer.path(binder):
             raise BatchError("Binder engine wrote an unexpected binder path")
         _validate_binder_attempt(writer, attempt, inputs)
+        # The binder is sealed only after its structure matches the bound pages.
+        try:
+            summarize.verify_binder_document(
+                writer.path(binder), writer.path(root / "pages"), title=plan.settings.binder_title,
+                format_markdown=plan.settings.format_markdown, expected_pages=len(plan.firms),
+            )
+        except summarize.SummarizeError as exc:
+            raise BatchError(f"Binder stage stopped before sealing: {exc}") from exc
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
         raise

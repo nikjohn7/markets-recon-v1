@@ -167,6 +167,31 @@ QualifierVisualVerifier = Callable[[_PdfQualifierQuote, Path], str]
 QualifierPageVerifier = Callable[[Path, int, tuple[str, ...]], dict[str, str]]
 
 
+class QualifierScopeError(RecordingError):
+    """A qualifier page check asked for a page outside its source's analyzed PDF scope.
+
+    It derives from ``RecordingError`` so it stops the whole processing unit
+    instead of degrading one optional page check.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class _QualifierPageScope:
+    """The PDF and physical pages a source's qualifier page checks may read."""
+
+    pdf_path: Path
+    selected_pages: frozenset[int]
+    chunks: tuple[frozenset[int], ...]
+
+    def require(self, pdf_path: Path, page: int) -> None:
+        if pdf_path != self.pdf_path:
+            raise QualifierScopeError("qualifier page check names a PDF other than the source's analyzed PDF")
+        if page not in self.selected_pages:
+            raise QualifierScopeError(f"qualifier page check for page {page} is outside the source's selected pages")
+        if not any(page in pages for pages in self.chunks):
+            raise QualifierScopeError(f"qualifier page check for page {page} is outside every analyzed chunk's pages")
+
+
 @dataclass(frozen=True, slots=True)
 class _PendingPdfQualifier:
     qualifier: rc.ValidatedQualifier
@@ -489,6 +514,7 @@ def run_pipeline(
             qualifier_page_verifier = _make_qualifier_page_verifier(
                 source.source_id, engine=quote_visual_engine, model=quote_visual_model,
                 effort=quote_visual_effort, runner=runner, context=context, stats=quote_visual_stats,
+                scope=_qualifier_page_scope(ingested),
             )
         candidates, failures = analyze_source(
             ingested,
@@ -720,7 +746,7 @@ def analyze_source(
     for chunk_number, chunk in enumerate(ingested.chunks):
         visual_pdf = None
         if _reads_pdf_pages(ingested, chunk):
-            pages = chunk.pages or tuple(page for page in cited_pages(chunk.locator) if page >= 1)
+            pages = _chunk_pdf_pages(chunk)
             visual_pdf = VisualPdfRequest(Path(chunk.source_path), pages, bool(pages))
         template_vars = {
             "taxonomy": taxonomy_block,
@@ -1012,8 +1038,14 @@ def _verify_pdf_qualifiers(
         attempted.add(key)
         try:
             judgments = verify(path, page, quotes)
-        except RecordingError:
-            break  # No further optional visual requests can be safely recorded.
+        except RecordingError as exc:
+            # A transport stop, a refused call reservation (authorization or
+            # call limit) or a scope violation stops the unit, so a resume
+            # redoes it. Only a plain recording failure ends the optional
+            # checks: no further visual request can be safely recorded.
+            if type(exc) is not RecordingError:
+                raise
+            break
         except Exception:
             continue
         if not isinstance(judgments, dict):
@@ -1406,11 +1438,30 @@ def _make_arbiter(
     return arbiter
 
 
+def _chunk_pdf_pages(chunk: Chunk) -> tuple[int, ...]:
+    """The physical PDF pages a page-reading chunk asks the model to read."""
+    return chunk.pages or tuple(page for page in cited_pages(chunk.locator) if page >= 1)
+
+
+def _qualifier_page_scope(ingested: IngestedSource) -> _QualifierPageScope:
+    """A paired PDF's selected pages are its inventory selection; a PDF read whole selects every page."""
+    if ingested.pdf_native_path is not None:
+        pdf_path, selected = Path(ingested.pdf_native_path), frozenset(ingested.flagged_pages)
+    else:
+        pdf_path = Path(ingested.native_source_path)
+        selected = frozenset(range(1, (ingested.page_count or 0) + 1))
+    chunks = tuple(frozenset(_chunk_pdf_pages(chunk)) for chunk in ingested.chunks
+                   if _reads_pdf_pages(ingested, chunk) and Path(chunk.source_path) == pdf_path)
+    return _QualifierPageScope(pdf_path, selected, chunks)
+
+
 def _make_qualifier_page_verifier(
     source_id: str, *, engine: str, model: str | None, effort: str | None,
-    runner, context: RecordingContext, stats: dict[str, int],
+    runner, context: RecordingContext, stats: dict[str, int], scope: _QualifierPageScope | None = None,
 ) -> QualifierPageVerifier:
     def verify(pdf_path: Path, page: int, quotes: tuple[str, ...]) -> dict[str, str]:
+        if scope is not None:
+            scope.require(pdf_path, page)
         inputs = {"native_source_path": str(pdf_path), "physical_page": page,
                   "quotes": [{"quote_id": i, "quote": quote} for i, quote in enumerate(quotes)]}
 

@@ -290,12 +290,16 @@ def _verify_recordings(
 
 def verify_recordings(
     store: JobStore, root: Path, reservations: tuple[CallRecord, ...] | list[CallRecord], *,
-    sealed: bool, label: str, check: Callable[[dict], None],
+    sealed: bool, label: str, check: Callable[[dict], None], index_optional_without_calls: bool = False,
 ) -> dict[ModelRecordRef, dict]:
     """Match an attempt's saved model records and index to its call reservations.
 
     A sealed attempt may hold no pending, interrupted or unrecorded call.
     ``check`` verifies each saved record's sources and inputs for the attempt.
+    A sealed attempt needs its recording index, so a sealed unit always does.
+    Only a caller that passes ``index_optional_without_calls`` (a
+    reconciliation attempt) may seal with no reservation and no index: it
+    made no near-leaf call, so it never opened a recording index.
     """
     record_dir = root / "model-records"
     by_file = {Path(call.expected_record_path).name: call for call in reservations}
@@ -319,7 +323,8 @@ def verify_recordings(
             if call.status != "reserved":
                 completed.add(name)
         index_path = store.path(record_dir / "index.json")
-        if (not sealed or not reservations) and not completed and not index_path.exists():
+        unindexed_ok = not sealed or (index_optional_without_calls and not reservations)
+        if unindexed_ok and not completed and not index_path.exists():
             return records
         index = json.loads(index_path.read_text(encoding="utf-8"))
         indexed = {entry["file"] for entry in index["attempts"]}

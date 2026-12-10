@@ -613,6 +613,114 @@ def bind_pages(
     return out_path
 
 
+# A Markdown marker that a formatted binder paragraph must no longer show.
+_BINDER_MARKDOWN_LEFTOVER = re.compile(r"\*\*|__|\]\(|`|^\s*#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s")
+
+
+def _page_heading(markdown: str, *, format_markdown: bool) -> str | None:
+    """The firm heading the binder renders from a page's opening ``# `` line."""
+    first = markdown.splitlines()[0].rstrip() if markdown else ""
+    if not first.startswith("# "):
+        return None
+    heading = _strip_inline(first[2:])
+    return _CODE_SPAN.sub(r"\2", heading) if format_markdown else heading
+
+
+def _page_source_links(markdown: str) -> list[tuple[str, str]]:
+    """The (text, URL) hyperlinks the binder renders from a page's Sources bullets."""
+    links, in_sources = [], False
+    for raw_line in markdown.splitlines():
+        line = raw_line.rstrip()
+        if line.startswith("# "):
+            in_sources = False
+        elif line.startswith("## "):
+            in_sources = _strip_inline(line[3:]).lower().startswith("sources")
+        elif in_sources and line.startswith(("- ", "* ")):
+            link = _MD_LINK.search(line[2:].strip())
+            if link and link.group(2).strip():
+                links.append((link.group(1).strip(), link.group(2).strip()))
+    return links
+
+
+def verify_binder_document(
+    binder: Path, pages_dir: Path, *, title: str | None, format_markdown: bool,
+    expected_pages: int | None = None,
+) -> None:
+    """Check a bound Word binder's structure against the firm pages it binds.
+
+    The binder must hold the requested title (and no title when none was
+    requested), one firm heading per page in page order, exactly one page break
+    after the title and between consecutive firms, the Sources hyperlinks of
+    every page in order with http(s) targets, and, when Markdown formatting is
+    on, no leftover Markdown markers. ``expected_pages`` is the number of firm
+    pages the caller expects. Raises ``SummarizeError`` naming each failed check.
+    """
+    from urllib.parse import urlsplit
+
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    pages = [page.read_text(encoding="utf-8") for page in sorted(Path(pages_dir).glob("*.md"))]
+    document = Document(str(binder))
+    body = document.element.body
+    paragraphs = document.paragraphs
+    problems = []
+
+    if expected_pages is not None and len(pages) != expected_pages:
+        problems.append(f"{len(pages)} firm pages bound, {expected_pages} expected")
+    titles = [paragraph.text for paragraph in paragraphs if paragraph.style.name == "Title"]
+    if titles != ([title] if title else []):
+        problems.append(f"title {titles!r} differs from the requested title {title!r}")
+
+    expected_headings = [_page_heading(page, format_markdown=format_markdown) for page in pages]
+    if None in expected_headings:
+        problems.append("a firm page does not open with an `# ` firm heading")
+    headings = [paragraph.text for paragraph in paragraphs if paragraph.style.name == "Heading 1"]
+    if headings != expected_headings:
+        problems.append(f"firm headings {headings!r} differ from the pages' headings in page order")
+
+    # Walk the body: a title's break precedes the first firm heading, and each
+    # later firm heading follows exactly one break; no break follows the last.
+    page_break = qn("w:type")
+    breaks_before, since_heading, seen_heading = [], 0, False
+    for paragraph in paragraphs:
+        if paragraph.style.name == "Heading 1":
+            breaks_before.append(since_heading)
+            since_heading, seen_heading = 0, True
+        since_heading += sum(br.get(page_break) == "page" for br in paragraph._p.iter(qn("w:br")))
+    all_breaks = sum(br.get(page_break) == "page" for br in body.iter(qn("w:br")))
+    expected_breaks = [1 if title else 0] + [1] * (len(headings) - 1) if headings else []
+    if (breaks_before != expected_breaks or (seen_heading and since_heading)
+            or all_breaks != (1 if title else 0) + max(len(headings) - 1, 0)):
+        problems.append("page breaks do not separate the title and each firm exactly once")
+
+    hyperlinks, bad_targets = [], []
+    for link in body.iter(qn("w:hyperlink")):
+        relation = document.part.rels.get(link.get(qn("r:id")))
+        text = "".join(node.text or "" for node in link.iter(qn("w:t")))
+        target = relation.target_ref if relation is not None else ""
+        hyperlinks.append((text, target))
+        parts = urlsplit(target)
+        if relation is None or not relation.is_external or parts.scheme not in {"http", "https"} or not parts.netloc:
+            bad_targets.append(target)
+    if bad_targets:
+        problems.append(f"source hyperlinks are not http(s) links: {bad_targets[:5]!r}")
+    if hyperlinks != [link for page in pages for link in _page_source_links(page)]:
+        problems.append("source hyperlinks differ from the pages' Sources links")
+
+    if format_markdown:
+        leftovers = []
+        for paragraph in body.iter(qn("w:p")):
+            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t")))
+            if _BINDER_MARKDOWN_LEFTOVER.search(text):
+                leftovers.append(text[:120])
+        if leftovers:
+            problems.append(f"Markdown markers remain in {len(leftovers)} paragraphs, first {leftovers[0]!r}")
+
+    if problems:
+        raise SummarizeError("binder failed verification: " + "; ".join(problems))
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
