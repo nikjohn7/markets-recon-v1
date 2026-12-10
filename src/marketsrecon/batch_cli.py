@@ -10,6 +10,15 @@ from marketsrecon import batch
 from marketsrecon.batch_plan import DEFAULT_OUTPUTS, BatchError
 from marketsrecon.llm import Runner
 from marketsrecon.recording import jsonable
+from marketsrecon.summary_plan import SUMMARY_STAGES
+
+
+# Last selected summary stage -> the stages the summary plan runs.
+SUMMARY_THROUGH = {
+    "digests": SUMMARY_STAGES[:1],
+    "firm-pages": SUMMARY_STAGES[:2],
+    "binder": SUMMARY_STAGES,
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,10 +46,72 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("start", parents=[job, approval], help="run an approved queued batch")
     commands.add_parser("status", parents=[job], help="inspect verified progress offline")
     commands.add_parser("resume", parents=[job, approval], help="continue an approved frozen batch")
+    _add_summary_commands(commands, job)
     return parser
 
 
+def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.ArgumentParser) -> None:
+    summary_id = argparse.ArgumentParser(add_help=False)
+    summary_id.add_argument("--summary", required=True, help="summary ID: lowercase letters, digits and hyphens")
+    approval = argparse.ArgumentParser(add_help=False)
+    approval.add_argument("--authorization", type=Path, help="owner authorization JSON file for this summary plan")
+
+    summary = commands.add_parser(
+        "summary", help="plan, run, inspect, and resume summaries of a completed batch",
+        description="Produce digests, firm pages, and the Word binder from a completed batch's results.",
+    )
+    summary_commands = summary.add_subparsers(dest="summary_command", required=True)
+    plan = summary_commands.add_parser(
+        "plan", parents=[job, summary_id], help="freeze and preview a summary plan offline",
+    )
+    plan.add_argument(
+        "--through", choices=tuple(SUMMARY_THROUGH), default="binder",
+        help="last stage to run: digests, firm pages, or the binder (default: binder)",
+    )
+    plan.add_argument("--title", help="binder title; requires the binder stage")
+    plan.add_argument(
+        "--format-markdown", action="store_true",
+        help="format nested bullets, subheadings, and code spans in the binder; requires the binder stage",
+    )
+    summary_commands.add_parser("start", parents=[job, summary_id, approval], help="run an approved queued summary plan")
+    summary_commands.add_parser("status", parents=[job, summary_id], help="inspect verified summary progress offline")
+    summary_commands.add_parser("resume", parents=[job, summary_id, approval], help="continue an approved summary plan")
+
+
+def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
+    if args.summary_command == "plan":
+        plan = batch.plan_summary(
+            args.job_dir, args.summary, stages=SUMMARY_THROUGH[args.through],
+            title=args.title, format_markdown=args.format_markdown,
+        )
+        return {"summary_plan_sha256": plan.sha256, **jsonable(plan)}
+
+    if args.summary_command == "status":
+        progress = batch.summary_status(args.job_dir, args.summary)
+    else:
+        authorization = batch.SummaryAuthorization.load(args.authorization) if args.authorization else None
+        operation = batch.start_summary if args.summary_command == "start" else batch.resume_summary
+        progress = operation(args.job_dir, args.summary, authorization, runner=runner)
+
+    return {
+        "state": progress.state,
+        "selected_stages": progress.plan.stages,
+        "stages": progress.stages,
+        "items": progress.items,
+        "attempts": progress.attempts,
+        "completed_stages": progress.completed_stages,
+        "outputs": progress.outputs,
+        "binding_error": progress.binding_error,
+        "calls_used": progress.calls_used,
+        "call_limit": progress.call_limit,
+        "calls_remaining": progress.calls_remaining,
+    }
+
+
 def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
+    if args.command == "summary":
+        return _execute_summary(args, runner)
+
     if args.command == "group":
         if args.group_command == "preview":
             request = batch.preview_grouping(args.job_dir, args.sources, args.group_notes)
@@ -78,10 +149,12 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
     try:
         payload = _execute(args, runner)
     except (BatchError, OSError) as exc:
-        print(f"Batch error: {exc}", file=sys.stderr)
+        label = "Summary" if args.command == "summary" else "Batch"
+        print(f"{label} error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("Batch operation interrupted.", file=sys.stderr)
+        label = "Summary" if args.command == "summary" else "Batch"
+        print(f"{label} operation interrupted.", file=sys.stderr)
         return 130
     print(json.dumps(jsonable(payload), ensure_ascii=False, indent=2))
     return 0
