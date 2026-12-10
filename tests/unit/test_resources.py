@@ -23,7 +23,7 @@ class InstalledResourcesTest(unittest.TestCase):
                         self.assertTrue(value.is_file())
                         found.append(value.name)
         self.assertIn("analyze_qualifiers.md", found)
-        self.assertIn("analyze_qualifiers_task28.md", found)
+        self.assertIn("analyze_qualifiers_revised.md", found)
         self.assertIn("verify_qualifiers_visual.md", found)
         self.assertNotIn("reconcile_conflict.md", found)
         self.assertEqual(16, len(set(found)))

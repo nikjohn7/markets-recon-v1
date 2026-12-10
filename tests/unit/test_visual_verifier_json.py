@@ -33,8 +33,7 @@ def _qualifier_parser():
 
     context = mock.MagicMock()
     context.record_dir = Path("unused")
-    with mock.patch.object(run, "_project_qualifier_page", return_value=Path("page.pdf")), \
-            mock.patch.object(run, "call_parsed", side_effect=fake_call_parsed):
+    with mock.patch.object(run, "call_parsed", side_effect=fake_call_parsed):
         verify = run._make_qualifier_page_verifier(
             "source-1", engine="codex", model="m", effort="high", runner=None,
             context=context, stats={},

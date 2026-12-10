@@ -224,7 +224,7 @@ class GateRowsTest(unittest.TestCase):
 
 class MatrixTest(unittest.TestCase):
     def test_defaults(self) -> None:
-        self.assertEqual(("claude", "claude-opus-5-5", "medium"), (sharedevidence.DEFAULT_ENGINE, sharedevidence.DEFAULT_MODEL, sharedevidence.DEFAULT_EFFORT))
+        self.assertEqual(("codex", "gpt-6.1-terra", "high"), (sharedevidence.DEFAULT_ENGINE, sharedevidence.DEFAULT_MODEL, sharedevidence.DEFAULT_EFFORT))
 
 
 def test_cli_current_directory_without_llm_writes_outputs(tmp_path, monkeypatch):

@@ -1,7 +1,7 @@
 {
   "src/marketsrecon/prompts/analyze_chunk.md": "95c0dbdf615c65cab8a3f4655139d4cea69a03a2b712f1ccc557f78e0c34e991",
   "src/marketsrecon/prompts/analyze_qualifiers.md": "77e640c5d0add7aefe113e42dca4778d87ecb3b9635b2632bdf894992c167002",
-  "src/marketsrecon/prompts/analyze_qualifiers_task28.md": "637b3f905dd3522783fcb138f5eabb5192e940b8ac71d15ea20dd25225a28afb",
+  "src/marketsrecon/prompts/analyze_qualifiers_revised.md": "637b3f905dd3522783fcb138f5eabb5192e940b8ac71d15ea20dd25225a28afb",
   "src/marketsrecon/prompts/arbitrate_conflict.md": "35f0693151688e8441dab7db7caf013f35ceb4e50c14b3a8c6ac4018a6ca7439",
   "src/marketsrecon/prompts/brain.md": "8427f22f76291ea0193f0a6a0ce275b385e0a3bf834deaadabfd8890f74a3ac6",
   "src/marketsrecon/prompts/check_candidates.md": "b3dcaafafb18a34fa601972635a5feac8f42acac75f97141cb55fafdcfea43b0",

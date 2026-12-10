@@ -39,10 +39,10 @@ from marketsrecon.llm import Runner
 from marketsrecon.resources import PROMPTS_DIR
 SELECT_EVIDENCE_PROMPT = PROMPTS_DIR / "select_evidence_leaf.md"
 
-# Model matrix (checker-tier judgment; same as the checker and reconcile gate).
-DEFAULT_ENGINE = "claude"
-DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_EFFORT = "medium"
+# Model matrix default for the shared-evidence gate.
+DEFAULT_ENGINE = "codex"
+DEFAULT_MODEL = "gpt-6.1-terra"
+DEFAULT_EFFORT = "high"
 
 REASON_WEAKER_FIT = "shared_evidence_weaker_fit"
 

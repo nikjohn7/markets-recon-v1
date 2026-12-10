@@ -155,7 +155,9 @@ def _failure_rows(data):
 
 def _stage_settings(data):
     return {
-        (stage.stage, stage.text_layout, tuple(setting for setting in stage.model_settings if setting.stage != "grouper"))
+        (stage.stage, stage.text_layout, tuple(setting for setting in stage.model_settings if setting.stage != "grouper"),
+         tuple(sorted((name, digest) for name, digest in stage.prompt_sha256.items()
+                      if name != run.GROUPS_PROMPT.name)))
         for stage in data.processing
     }
 
@@ -273,8 +275,10 @@ def test_batch_of_105_matches_whole_engine_and_exports(tmp_path, monkeypatch):
     with monkeypatch.context() as standalone:
         standalone.chdir(manifest.parent)
         standalone.setattr(llm, "_default_runner", whole_runner)
+        # The standalone engine runs the batch plan's profile: the revised qualifier prompt.
         standalone.setattr("sys.argv", ["run", "--sources", str(manifest), "--run-id", "whole-batch",
-                                         "--out-root", str(whole_root), "--group-notes", str(whole_notes)])
+                                         "--out-root", str(whole_root), "--group-notes", str(whole_notes),
+                                         "--qualifier-experiment", "--qualifier-prompt-version", "revised"])
         assert run.main() == 0
     whole_run = whole_root / "whole-batch"
     output_paths = [whole_run / "output.csv"]
@@ -320,6 +324,7 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
         sources=ingest.load_sources(manifest), engine="claude", run_id="whole-audit",
         resolved_group_map={document.source_id: document.group for document in documents},
         runner=_FakeRunner(documents), out_root=tmp_path / "standalone",
+        analyze_prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT,
     )
     paths = [whole / "output.csv"]
     reconciled = whole / "reconciled"
