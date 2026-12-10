@@ -3,8 +3,10 @@
 Markets Recon extracts investment views from source documents and ties each
 view to evidence. The Python engine includes a fixed 396-leaf taxonomy,
 deterministic scoring, evidence checks, reconciliation, and spreadsheet and
-Word export. This is the engine source handoff. The dashboard and production
-model service are outside this release.
+Word export. This repository is the V1 application source. The current
+checkout provides the reviewed engine and stage-level terminal commands.
+The full application and shared batch service are planned in the
+[product plan](PRODUCT_PLAN.md).
 
 ## Install
 
@@ -71,3 +73,8 @@ machine results and firm pages.
 - [Spreadsheet output guide](docs/OUTPUT_GUIDE.md)
 - [Authoritative results contract](docs/RESULTS_CONTRACT.md)
 - [Model-call records and provenance](docs/MODEL_RECORDING.md)
+
+## Development
+
+See [current state](STATE.md) and [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md).
+[AGENTS.md](AGENTS.md) is the shared guide for implementation and review.
