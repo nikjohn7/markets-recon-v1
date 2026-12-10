@@ -1,6 +1,6 @@
 # Markets Recon V1 - State
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-11_
 
 ## Current State
 
@@ -9,10 +9,17 @@ service and operator CLI freeze plans, authorize dispatch, process Markdown
 with optional paired PDFs, and resume from verified checkpoints for standalone
 sources and companion groups. The service reconciles the whole batch and
 publishes validated authoritative results and optional CSV/XLSX exports.
-Stage-level engine commands are also available.
+The batch service also runs a separately authorized follow-on summary run that
+produces per-source digests, firm pages, and the Word binder from the
+verified results of a batch that completed or partially failed with its
+outputs ready. It has its own plan, approval, call limit, receipts,
+and resume, and never repeats extraction. Stage-level engine commands are also
+available.
 
 ## Recent Changes
 
+- 2026-12-11: Completed batch summaries and binder. Summary plans bind to a completed batch, digest each included source from its verified unit, and write firm pages and a binder built only from verified pages. Summary runs and batch processing exclude each other. Independent review fixes cover recovery of sealed items, summary error wording, and checked paths when naming running summaries. 1,348 tests pass.
+- 2026-12-10: Specified the [batch summaries and binder](tasks/02-batch-summaries.md) brief: a separately authorized follow-on summary run over a completed batch, with its own records area so sealed batch checkpoints stay verifiable.
 - 2026-12-10: Added the resumable batch service and operator CLI. Verified a 105-source synthetic batch against the standalone engine and checked interruption recovery, authorization, and publication. The private engine parity check passed (24 passed, 0 failed). An interrupt during output parsing now keeps the attempt record and completes its reservation.
 - 2026-12-10: Defined the client handoff history audit, documented scans for staged changes and commit messages, and used external job paths in the export examples.
 - 2026-12-10: Specified per-group batch recovery, separately authorized group-note resolution, frozen dispatch settings, and receipt checks before binding.
@@ -20,7 +27,8 @@ Stage-level engine commands are also available.
 
 ## Next / Open
 
-The [shared batch runner](tasks/01-resumable-batch-runner.md) is complete,
-including the private engine parity check. The next implementation brief is [Batch summaries and binder](tasks/02-batch-summaries.md), followed by
-the app worker, production model adapter, and dashboard. Provider, deployment,
-and analyst workflow decisions remain open in the [product plan](PRODUCT_PLAN.md).
+The [batch summaries and binder](tasks/02-batch-summaries.md) brief is
+complete; its open items are recorded in that brief. Next is connecting the
+shared service to the app worker and an approved production model adapter,
+then the dashboard. Provider, deployment, and analyst workflow decisions
+remain open in the [product plan](PRODUCT_PLAN.md).

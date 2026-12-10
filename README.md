@@ -134,6 +134,126 @@ and failures have matching CSV and XLSX files under `$JOB_DIR/batch/exports`.
 A job can have ready outputs and `partially_failed` status when it accounted
 for source failures in the published results.
 
+## Summarize a completed batch
+
+A summary run produces per-source digests, firm pages, and the Word binder
+from a batch's authoritative results. It is a separate run with its own plan,
+approval, and call limit. It never repeats extraction or reconciliation, and
+it never changes the batch's own records. The batch's reconciled results stay
+available for review while summaries are pending.
+
+### Freeze a summary plan
+
+A summary plan can be created once the batch status is `completed` or
+`partially_failed` and `state.outputs_ready` is `true`. Choose a summary ID of
+up to 63 lowercase letters, digits, and hyphens that starts with a letter or
+digit, such as `client-binder`. A batch can have several summary plans, each
+with its own ID and records.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli summary plan --summary client-binder --job-dir "$JOB_DIR/batch"
+```
+
+By default the plan runs all three stages: digests, firm pages, and the
+binder. Add `--through digests` or `--through firm-pages` to stop after that
+stage. Add `--title TEXT` to set the binder title and `--format-markdown` for
+nested bullets, subheadings, and inline code spans in the binder. Both binder
+options are refused when the binder stage is not selected.
+
+The plan runs offline and prints the summary plan hash, batch job ID, summary
+ID, and the frozen plan. The plan freezes the batch plan hash, the verified
+reconciliation receipt, the hash and content version of the authoritative
+results, the selected stages, the included sources and expected firm pages,
+the digest and firm-page engine, model, and effort resolved from the
+installed engine's defaults, the binder title and formatting option, the code
+and prompt hashes, and a proposed cumulative call limit. The proposed limit
+covers every digest and firm page running in full twice, with repairs.
+Sources that failed without a document in the results are not summarized.
+Repeating the command with the same options returns the same plan, and also
+completes a plan whose creation was interrupted. Different options for an
+existing summary ID are refused; use a new summary ID. Start, status, and
+resume for a summary ID without a plan fail with `No summary plan exists for
+summary ID <id>; run summary plan first`.
+
+### Authorize, run, and resume
+
+After the owner reviews and approves the exact summary plan and call limit,
+save the owner's approval at `$JOB_DIR/summary-approval.json`. Replace the
+string placeholders with the exact approved values and set `call_limit` to the
+approved integer. The approval binds to the summary plan hash, not the batch
+plan hash. The limit covers all calls made for this summary plan, including
+failed calls, repairs, retries, and resumes, and is separate from the batch
+limit.
+
+```json
+{
+  "job_id": "APPROVED_JOB_ID",
+  "summary_id": "client-binder",
+  "plan_sha256": "APPROVED_SUMMARY_PLAN_HASH",
+  "call_limit": 100
+}
+```
+
+Start the approved summary run with the configured model runner. Start runs
+only a queued summary plan; after it has started, use resume. Missing or
+mismatched approval stops the run before any model call. When the call limit
+is exhausted, the run stops with an error, and resume makes no further call
+until the owner approves a higher limit for the same summary plan. An
+interrupted command exits with status 130 and keeps the finished work.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli summary start --summary client-binder --authorization "$JOB_DIR/summary-approval.json" --job-dir "$JOB_DIR/batch"
+```
+
+Run status in another terminal to inspect progress offline. Its JSON shows
+the summary state and output readiness, the selected stages, each stage's
+status with completed and expected counts, each digest, firm page, and binder
+item, attempts, completed stages, verified output paths by stage, any batch
+binding error, and calls used, the approved limit, and calls remaining.
+Pending stages show `queued` and the stage in progress shows `running`;
+failed and interrupted stages show `failed` and `interrupted`. The limit and
+remaining count are `null` until the summary approval is recorded.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli summary status --summary client-binder --job-dir "$JOB_DIR/batch"
+```
+
+After an interruption or failure, resume with the current approval for the
+same summary plan. Start and resume verify the batch binding, frozen code, and
+prompts, and use the recorded settings. Resume reuses digests and firm pages
+with verified receipts and restarts incomplete work in a new attempt, keeping
+earlier attempts.
+
+```sh
+.venv/bin/python -m marketsrecon.batch_cli summary resume --summary client-binder --authorization "$JOB_DIR/summary-approval.json" --job-dir "$JOB_DIR/batch"
+```
+
+### Summary outputs
+
+Summary records and outputs live under
+`$JOB_DIR/batch/summaries/client-binder/`. When `state.outputs_ready` is
+`true`, every selected stage has published verified outputs, and the
+`outputs` field of status lists their absolute paths: digest JSON files, firm
+page Markdown files, and the Word binder.
+
+A summary run and batch processing cannot run at the same time. Batch start
+and resume refuse while a summary run for the batch is running. Summary plan,
+start, and resume refuse while the batch job is busy, which includes batch
+processing and the brief holds taken by batch status and summary planning;
+retry when it is free.
+
+If the batch's authoritative results change after the summary plan is
+frozen, the summary plan is stale. Status still succeeds, reports the reason
+in `binding_error`, lists no outputs, and withholds output readiness. Start
+and resume fail without a model call and never build the binder. A new
+summary plan, under a new summary ID, can be frozen only when the batch's
+results again verify against its publication receipts.
+
+Status and resume also verify every published summary receipt and its
+artifacts. If a digest, firm page, or binder from a completed attempt, or its
+receipt, is changed or missing, both commands fail with an explicit summary
+error naming the item or record, and resume makes no model call.
+
 ## Export from saved results
 
 Set `JOB_DIR` to the private working directory outside the checkout that
@@ -193,5 +313,6 @@ machine results and firm pages.
 
 ## Development
 
-See [current state](STATE.md) and [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md).
+See [current state](STATE.md), [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md),
+and [Task 02, Batch summaries and binder](tasks/02-batch-summaries.md).
 [AGENTS.md](AGENTS.md) is the shared guide for implementation and review.

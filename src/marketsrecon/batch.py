@@ -26,12 +26,17 @@ from marketsrecon.batch_plan import (
 from marketsrecon.batch_publish import PublicationStatus, publish, verify_publications
 from marketsrecon.batch_store import AttemptRecord, JobBusy, JobState, JobStore, JobWriter
 from marketsrecon.batch_units import UNIT_STAGE, UnitCheckpoint, execute_unit, verify_units
+from marketsrecon.batch_summary import SummaryStatus, plan_summary, resume_summary, start_summary, summary_status
 from marketsrecon.llm import Runner
+from marketsrecon.summary_dispatch import SummaryAuthorization
+from marketsrecon.summary_store import batch_exclusive_guard
 
 
 __all__ = (
     "BatchAuthorization", "BatchStatus", "GroupingAuthorization", "GroupingRequest", "SourceStatus",
-    "plan", "preview_grouping", "resolve_grouping", "resume", "start", "status",
+    "SummaryAuthorization", "SummaryStatus",
+    "plan", "plan_summary", "preview_grouping", "resolve_grouping", "resume", "resume_summary", "start",
+    "start_summary", "status", "summary_status",
 )
 
 
@@ -165,7 +170,8 @@ def _process(
     job_dir: str | Path, authorization: BatchAuthorization | None, *, runner: Runner | None, restarting: bool,
 ) -> BatchStatus:
     store = JobStore(job_dir)
-    with store.writer() as writer:
+    # Summary runs read the batch's sealed records, so processing waits until none is running.
+    with store.writer() as writer, batch_exclusive_guard(writer):
         state = writer.read_state()
         frozen = writer.read_plan()
         if not restarting and state.status != "queued":
