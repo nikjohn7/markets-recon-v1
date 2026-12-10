@@ -1267,7 +1267,7 @@ class CallLanguageOutputTest(unittest.TestCase):
 
 
 class StatedBeatsImpliedTest(unittest.TestCase):
-    """Deterministic stated-beats-implied resolution (client decision 5): a
+    """Deterministic stated-beats-implied resolution (client rule): a
     same-leaf conflict between a stated call and an implied one is resolved
     without the arbiter - stated wins, the implied side is logged as a flagged
     recommendation."""
@@ -1640,7 +1640,7 @@ def _long_snapshot(text: str) -> str:
 
 
 class StructuredCommentaryTest(unittest.TestCase):
-    """Client feedback 2026-10: structured columns, no HTML offsets, client twin."""
+    """Structured commentary, shared evidence and reviewer-facing exports."""
 
     @classmethod
     def setUpClass(cls) -> None:

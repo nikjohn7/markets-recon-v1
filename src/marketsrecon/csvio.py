@@ -1,25 +1,17 @@
 """The one CSV writer every deliverable goes through.
 
-Client feedback on the July deliverable (2026-10): the files rendered with
-garbled characters in Excel on Windows and a handful of rows split in two. Both
-had one cause each, and both are fixed here, once, for every file the pipeline
-writes:
+The writer applies the same rules to each CSV so spreadsheet readers can
+preserve the text and row boundaries.
 
-- **Encoding.** The CSVs were UTF-8 without a byte-order mark. Excel on Windows
-  opens a BOM-less CSV as the legacy code page, so every em dash, curly quote
-  and non-breaking hyphen (thousands of them, straight from the source
-  documents) rendered as mojibake. Every file is now written as `utf-8-sig`
-  (UTF-8 with BOM), which Excel on both platforms reads correctly. Every reader
-  in the repo already uses `utf-8-sig` (it accepts BOM-less input too).
-- **Embedded newlines.** A few evidence quotes carried line breaks copied from
-  the document. They were correctly quoted, but Excel's text-import path and
-  some spreadsheet tools split them into extra rows (which looked like calls
-  with no View). Cells are flattened to a single line at write time.
-- **Em dashes.** House style bans them in delivered text; the writer turns
-  any that reach it into a hyphen.
+- **Encoding.** A UTF-8 byte-order mark helps Excel detect the encoding and
+  display characters such as curly quotes. The CSV reader accepts UTF-8
+  with or without the mark.
+- **Embedded newlines.** The writer flattens each cell to one line so
+  spreadsheet imports keep each record on one row.
+- **Em dashes.** The writer replaces them with hyphens to apply the output
+  style consistently.
 
-`write_xlsx` writes the same rows as a native Excel workbook next to the CSV,
-which sidesteps both problems entirely for anyone who opens it in Excel.
+`write_xlsx` writes the same rows as a native Excel workbook.
 """
 
 from __future__ import annotations
@@ -33,10 +25,7 @@ CSV_ENCODING = "utf-8-sig"
 
 _LINE_BREAKS = re.compile(r"[\r\n  ]+")
 _RUN_OF_SPACES = re.compile(r"[ \t]{2,}")
-# House style (client request, July 2026; made a hard rule 2026-10): no em
-# dashes in anything we deliver. The prompts forbid them and the code's own
-# strings no longer use them, but a model can still emit one, so the writer is
-# the backstop: every em dash becomes a hyphen, in every column.
+# Apply the output style even when model text contains an em dash.
 _EM_DASH = "—"
 
 

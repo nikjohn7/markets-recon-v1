@@ -1070,7 +1070,7 @@ def _dedup_cross_leaf(
 
     Known limitation: the trigger is IDENTICAL evidence. The AB global-duration
     triple (Duration / Global Govt Bonds/SSAs / DM Sovereigns) cites a DIFFERENT
-    forecast-table row per leaf, so it is out of scope for this rule; the Task-1
+    forecast-table row per leaf, so it is out of scope for this rule; the forecast-delta
     materiality gate partially mitigates it.
     """
     clusters: dict[tuple[str, str, frozenset[str]], list[_Selected]] = {}

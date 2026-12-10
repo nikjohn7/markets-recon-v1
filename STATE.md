@@ -12,11 +12,14 @@ the operator command will share a persisted batch service.
 
 ## Recent Changes
 
+- 2026-12-10: Defined the client handoff history audit, documented scans for staged changes and commit messages, and used external job paths in the export examples.
+- 2026-12-10: Specified per-group batch recovery, separately authorized group-note resolution, frozen dispatch settings, and receipt checks before binding.
 - 2026-12-10: Seeded the reviewed engine and added the app plan, shared agent guidance, and first implementation brief.
 
 ## Next / Open
 
 Start [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md).
-The app worker, production model adapter, and dashboard follow. Provider,
+[Task 02, Batch summaries and binder](tasks/02-batch-summaries.md) follows,
+then the app worker, production model adapter, and dashboard. Provider,
 deployment, and analyst workflow decisions remain open in the
 [product plan](PRODUCT_PLAN.md).

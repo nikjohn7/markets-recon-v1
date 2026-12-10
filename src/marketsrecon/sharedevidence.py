@@ -1,28 +1,20 @@
-"""Shared-evidence gate: one passage, several sub-asset classes - keep the
-call(s) the passage most compellingly supports.
+"""Keep the calls most directly supported by a shared passage.
 
-Client feedback on the July deliverable (2026-10): the same evidence line was
-used to support two (sometimes five) different asset classes - 367 passages,
-882 rows in the master file. Some were legitimate ("South Korea and Taiwan
-stand out" is two calls), many were stretches (a "smaller companies" sentence
-also backing a supply-chain theme). The client's rule: this is not a hard
-rule; per evidence line the MOST compelling call is kept, and a second is kept
-only when the evidence supports it equally.
+A passage may support calls on several sub-asset classes. When calls cite
+the same passage, a model selects the strongest fit and gives its reason.
+It selects additional calls only when the passage supports them equally
+well.
 
-That is a judgment, so an LLM makes it - categorically (which row ids to keep,
-one sentence why) - and deterministic code does everything else: finds the
-shared passages, batches the groups, validates the answer (kept ids must be a
-non-empty subset of the group; otherwise the group fails CLOSED: all rows
-kept, flagged for review), drops the losers to the failures file with a
-plain-language label, and notes on every survivor that it shares its evidence.
+Deterministic code groups matching passages within each document, batches
+the groups and validates the selected row IDs. Each verdict must select a
+nonempty subset of its group. A missing or invalid verdict keeps all rows
+for review. Valid verdicts send weaker calls to the failures file and add a
+reviewer note to each retained call.
 
-Two entry points:
-
-- `gate_entries` - called inside `marketsrecon.assemble` for every new run, on the
-  survivors of cross-leaf dedup.
-- the CLI (`python -m marketsrecon.sharedevidence --output …`) - the same gate over an
-  existing output.csv (the July master), writing a new output next to an audit
-  file; the input is never edited in place.
+`marketsrecon.assemble` calls `gate_entries` after cross-leaf deduplication.
+The `marketsrecon.sharedevidence` CLI applies the same gate to an existing
+`output.csv` and writes the gated output, failures and audit files to the
+selected output directory.
 """
 
 from __future__ import annotations

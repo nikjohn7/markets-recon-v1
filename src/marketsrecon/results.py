@@ -197,10 +197,10 @@ PrecedenceRule = Literal[
 ]
 ModelVerdict = Literal["", "same_claim", "distinct_claims", "distinct", "needs_human", "O", "N", "U", "cannot_tell"]
 
-# Task 33's model judgment of conflicting views. Historical: kept so published
-# Task 33 results still validate; current reconciliation never produces them.
+# The retired model judgment of conflicting views. Historical: kept so published
+# results that used it still validate; current reconciliation never produces them.
 TEXT_DECISION_KINDS = frozenset({"reconcile_exact_text_resolved", "reconcile_exact_text_unresolved"})
-# The client's conflict rule (Task 34), applied in code with no model. A
+# The client's conflict rule, applied in code with no model. A
 # `recency` rule, alone or as a prefix, means the strictly newest document's
 # rows were kept and older rows were superseded.
 RULE_DECISION_KINDS = frozenset({"reconcile_exact_rule_resolved", "reconcile_exact_rule_uncertain"})
@@ -329,7 +329,7 @@ class ReasonCode:
     """One registered review reason. `severity` decides the review status:
     `info` never raises it. `decision_kinds` lists the decision a reason instance
     must name; empty means it names none. `display` is today's wording, recorded
-    so Task 08 can keep notes identical; no logic may read it back."""
+    so producers can keep notes identical; no logic may read it back."""
 
     code: str
     severity: str
@@ -424,7 +424,7 @@ REVIEW_REASONS: dict[str, ReasonCode] = {
                 "distinct claims with one view, merged to keep one row per firm and asset",
                 "`Also held by this firm: the same view in ... (read as distinct claims: ...); merged to keep one row per asset.`",
                 "reconcile_exact_merge"),
-        # Historical (Task 33): the retired model judgment of conflicting views.
+        # Historical: the retired model judgment of conflicting views.
         _reason("text_conflict_resolved", "review", "exact_scope",
                 "verbatim evidence settled the conflicting views on one leaf",
                 "`Conflicting views resolved to <view> using the verbatim evidence. Review recommended.`",
@@ -871,7 +871,7 @@ class Lineage:
 
 @dataclass(frozen=True, slots=True)
 class DecisionRef:
-    """Reserved pointer to an analyst overlay decision (Task 10). It defines no
+    """Reserved pointer to a decision in the planned analyst overlay. It defines no
     action, because the client has not decided the action set. The machine writer
     always leaves it null, and no identifier, version or content hash covers it."""
 
@@ -881,7 +881,7 @@ class DecisionRef:
 
 @dataclass(frozen=True, slots=True)
 class DecisionTarget:
-    """What an analyst decision points at (Task 10), stored whole. All three parts are
+    """What an analyst decision points at, stored whole. All three parts are
     required. A content-derived result id can recur in another batch, so the batch says
     which run was reviewed, and the version says which content the analyst saw. This
     defines no action, because the client has not decided the action set."""
@@ -1348,9 +1348,9 @@ def result_version(
 ) -> str:
     """Hash of everything authoritative about a result, its passages and its calls. A
     changed page, checker answer or score changes this while `result_id` stands, so
-    Task 10 can tell material changes from others. Display strings, model wording,
-    ordering, the overlay reference and processing references do not count, so a code
-    commit that changes no output keeps every version."""
+    the planned analyst overlay can tell material changes from others. Display
+    strings, model wording, ordering, the overlay reference and processing references
+    do not count, so a code commit that changes no output keeps every version."""
     lineage = result.lineage
     return _hash(
         "ver",
@@ -1435,7 +1435,7 @@ def content_sha256(results: ResultsFile) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Derivations. Task 08 calls these so the rule lives in one place.
+# Derivations. Producers and validators call these so the rule lives in one place.
 # --------------------------------------------------------------------------- #
 
 _SEVERITY_RANK = {"info": 0, "review": 1, "strong_review": 2}
@@ -1492,8 +1492,8 @@ FACT_REASON_CODES = frozenset({
 
 
 def required_call_reasons(*, candidate: Candidate, call: ValidatedCall, passage: Passage) -> tuple[str, ...]:
-    """Every fact reason one contributing call leaves on its result. Task 08 calls this,
-    so producer and validator share one rule."""
+    """Every fact reason one contributing call leaves on its result. The source
+    producer and the validator both call this, so they share one rule."""
     codes = []
     status = passage.checker.status
     if call.confidence < 50:

@@ -22,9 +22,12 @@ use PDF utilities or a Playwright browser when installed.
 
 ## Export from saved results
 
+Set `JOB_DIR` to the private working directory outside the checkout that
+contains the saved batch and firm pages.
+
 ```sh
-.venv/bin/python -m marketsrecon.export --results runs/batch/reconciled/results.json --out-dir deliverables/spreadsheets
-.venv/bin/python -m marketsrecon.summarize bind --pages deliverables/firm-pages --out deliverables/binder.docx --format-markdown
+.venv/bin/python -m marketsrecon.export --results "$JOB_DIR/batch/reconciled/results.json" --out-dir "$JOB_DIR/spreadsheets"
+.venv/bin/python -m marketsrecon.summarize bind --pages "$JOB_DIR/firm-pages" --out "$JOB_DIR/binder.docx" --format-markdown
 ```
 
 Export creates matching CSV and XLSX files for results and failures. The binder

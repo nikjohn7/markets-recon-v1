@@ -1,26 +1,20 @@
-"""Structured commentary: the four reviewer-facing columns and their rendering.
+"""Structured commentary for reviewers and legacy output.
 
-Client feedback on the July deliverable (2026-10): `Full Commentary` was one
-long blob (reasoning + quote + locator + every internal note, repeated per
-source for merged rows). The client asked for it split into the verbatim
-evidence, the locator, and the second-reader notes. This module owns that split
-so every stage that writes or merges a row works on the SAME four fields:
+Four columns let reviewers find the supporting text, locate it in the
+source and see how the engine reached its call.
 
-- `Reasoning`         - why the view was read that way (one segment per source)
-- `Verbatim Evidence` - the exact supporting text, nothing else
-- `Locator`           - page (PDF) or blank (HTML / transcript: the quote is
-                        the locator, client decision 10)
-- `Reviewer Notes`    - second-reader, arbiter, evidence-check and reconcile
-                        notes; everything that is about the call rather than
-                        from the document
+- `Reasoning` explains how each passage supports the view.
+- `Verbatim Evidence` gives the exact supporting text.
+- `Locator` gives a page or named region when available. For HTML and
+  transcripts, readers can find the passage by its exact wording.
+- `Reviewer Notes` records second-reader, arbiter, evidence-check and
+  reconciliation notes about the call.
 
-A row carries one or more *segments* (one per supporting source passage);
-merged rows keep every segment, labeled by source title, joined by
-`SEGMENT_SEP` in each column. `Full Commentary` is still written for internal
-consumers (reconcile scope gate, eval) and is RENDERED from these
-fields, never edited on its own. `parse_full_commentary` recovers the fields
-from a legacy row (the July master) so an old file can be exported in the new
-shape without re-running any model.
+A row keeps one segment per supporting passage. On merged rows, the
+passage columns label each segment by source title and join the entries
+with `SEGMENT_SEP`. Internal consumers use `Full Commentary` rendered from
+the same fields. `parse_full_commentary` recovers the fields from legacy
+rows so they can be exported without another model run.
 """
 
 from __future__ import annotations
@@ -42,8 +36,8 @@ _SEGMENT_SPLIT = re.compile(r"\s+\|\|\|\|\s+")
 STRUCTURED_COLUMNS = ("Reasoning", "Verbatim Evidence", "Locator", "Reviewer Notes")
 
 # Locators of the form `char:<start>-<end>` are chunk offsets into an HTML or
-# transcript snapshot: meaningless to a reader. Client decision 10: HTML/web
-# sources are located by exact phrase only, so these render blank.
+# transcript snapshot: meaningless to a reader. HTML/web sources are located
+# by exact phrase only, so these render blank.
 _CHAR_LOCATOR = re.compile(r"^\s*char:\d+-\d+\s*(?:[—–-]\s*)?(?P<rest>.*)$", re.IGNORECASE)
 
 
