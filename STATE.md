@@ -18,15 +18,20 @@ each call a private working folder, an allowlisted environment, and a stdin
 prompt, sends scoped PDFs to Claude and labelled page images to Codex,
 guards request sizes, checks provider output, and retries rate limits within
 the call's attempt budget.
+Start and resume run up to `--workers` units at once (default 3), each in a
+separate worker process. The process that holds the job's writer lock
+reserves every call against the cumulative limit and seals every checkpoint.
+Reconciliation and export run once, in manifest order, after all units finish.
 The batch service also runs a separately authorized follow-on summary run that
 produces per-source digests, firm pages, and the Word binder from the
 verified results of a batch that completed or partially failed with its
 outputs ready. It has its own plan, approval, call limit, receipts,
-and resume, and never repeats extraction. Stage-level engine commands are also
-available.
+and resume, and never repeats extraction. Its digests and firm pages use the same
+`--workers` option. Stage-level engine commands are also available.
 
 ## Recent Changes
 
+- 2026-12-11: Implemented [parallel processing units](tasks/04-parallel-units.md). `--workers N` (default 3) runs up to N extraction units, digests, or firm pages at once in worker processes under one coordinating writer, which reserves every call against the cumulative limit. Attempts record the worker count and status shows it. Results match a one-worker run. Interrupts stop every worker, and resume reuses sealed units. Independent review led to three coordinator fixes. The one full run passed 1,548 of 1,550 tests; the two outdated tests were fixed and their files pass.
 - 2026-12-11: Resolved automated review of the production defaults branch. The Codex transport now passes the screened `CODEX_HOME`, whole-document reads use the 32,000-token read reserve, near-leaf merges must name a member row's leaf so a bad label is repaired, and the shared-evidence model default applies only to Codex. Recorded call settings now include the rate-limit policy, the binder verifier rejects Sources links without a destination, and narrow page images widen to fit their label. 1,546 tests pass.
 - 2026-12-11: Implemented [production defaults and model transport](tasks/03-production-defaults.md). New plans (schema version 2) freeze the production profile, including whole-document layout, the revised qualifier prompt, and near-leaf reconciliation counted against the batch call limit. The CLI transport adds scoped PDFs, labelled page images, size guards, provider output checks, and rate-limit retries. Incomplete checker, arbiter, shared-evidence, and near-leaf responses now trigger repairs, and the binder formats Markdown by default and is verified before sealing. Independent review of the transport, batch service and engine, and profile parity was resolved in code or recorded as deliberate differences. 1,538 tests pass.
 - 2026-12-11: Specified the [production defaults and model transport](tasks/03-production-defaults.md) brief: the reviewed production profile as the batch service default, a page-aware model transport, and model-assisted near-leaf reconciliation under the plan's authorization.
@@ -41,7 +46,7 @@ available.
 
 The [production defaults and model transport](tasks/03-production-defaults.md)
 brief is complete; its private engine parity check is pending for the owner.
-Next are parallel processing units within one job and model
-access through either the subscription CLIs or a direct API, then the app
-worker and dashboard. Provider, deployment, and analyst workflow decisions
+The [parallel processing units](tasks/04-parallel-units.md) brief is complete.
+Next is model access through either the subscription CLIs or a direct API,
+then the app worker and dashboard. Provider, deployment, and analyst workflow decisions
 remain open in the [product plan](PRODUCT_PLAN.md).

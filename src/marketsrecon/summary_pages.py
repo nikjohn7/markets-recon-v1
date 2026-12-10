@@ -36,6 +36,7 @@ from marketsrecon import summarize
 from marketsrecon.batch_dispatch import CallRecord, DispatchError, verify_call_record
 from marketsrecon.batch_plan import BatchError, file_sha256
 from marketsrecon.batch_store import AttemptRecord, JobStore, Receipt
+from marketsrecon.batch_workers import EngineCall, PreparedItem, run_items
 from marketsrecon.llm import Runner
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
 from marketsrecon.summary_digests import DigestCheckpoint, verify_digests
@@ -286,43 +287,53 @@ def verify_firm_pages(
     return verified
 
 
-def _page_one(
-    writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, dispatch: SummaryDispatch,
-    firm: ExpectedFirm, digests: dict[str, DigestCheckpoint], inputs: list[_Input], *, runner: Runner | None,
-) -> None:
-    if dispatch.used >= dispatch.approval.call_limit:
-        raise DispatchError(f"Authorized summary call limit exhausted ({dispatch.used} used)")
-    attempt = writer.begin_attempt(FIRM_PAGE_STAGE, plan.sha256, unit_id=firm.page)
-    root = firm_page_attempt_root(firm.page, attempt.attempt_id)
-    previous_calls = dispatch.used
-    try:
-        _copy_inputs(writer, root, inputs, "digest")
-        context = dispatch.bind(
-            attempt, RecordingContext(attempt.attempt_id, writer.path(root / "model-records"), FIRM_PAGE_STAGE),
+class _FirmPageItem:
+    """Write one firm page in a new attempt; the firm page call may run in a worker process."""
+
+    def __init__(
+        self, writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, dispatch: SummaryDispatch,
+        firm: ExpectedFirm, digests: dict[str, DigestCheckpoint], inputs: list[_Input], *, workers: int,
+    ):
+        self.writer = writer
+        self.plan = plan
+        self.batch = batch
+        self.dispatch = dispatch
+        self.firm = firm
+        self.digests = digests
+        self.inputs = inputs
+        self.workers = workers
+
+    def begin(self) -> AttemptRecord:
+        if self.dispatch.used >= self.dispatch.approval.call_limit:
+            raise DispatchError(f"Authorized summary call limit exhausted ({self.dispatch.used} used)")
+        return self.writer.begin_attempt(
+            FIRM_PAGE_STAGE, self.plan.sha256, unit_id=self.firm.page, workers=self.workers,
         )
-        settings = plan.settings.firm_page
-        written = summarize.run_firmpages(
-            writer.path(root / "digests"), batch.results_path, writer.path(root / "output"),
-            firms={firm.firm_key}, engine=settings.engine, model=settings.model, effort=settings.effort,
-            runner=runner, context=context,
+
+    def prepare(self, attempt: AttemptRecord) -> PreparedItem:
+        root = firm_page_attempt_root(self.firm.page, attempt.attempt_id)
+        _copy_inputs(self.writer, root, self.inputs, "digest")
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), FIRM_PAGE_STAGE)
+        settings = self.plan.settings.firm_page
+        call = EngineCall(summarize.run_firmpages, {
+            "digests_dir": self.writer.path(root / "digests"), "results_path": self.batch.results_path,
+            "out_dir": self.writer.path(root / "output"), "firms": {self.firm.firm_key},
+            "engine": settings.engine, "model": settings.model, "effort": settings.effort,
+        }, context)
+        return PreparedItem(call, self.dispatch.reservation(attempt, context))
+
+    def check(self, attempt: AttemptRecord, written: list[Path]) -> None:
+        calls = self.dispatch.attempt_calls(attempt)
+        page_path = _validate_page_attempt(self.writer, self.plan, self.firm, attempt, calls, self.inputs)
+        if [Path(path).absolute() for path in written] != [self.writer.path(page_path)]:
+            raise BatchError(f"Firm page engine wrote an unexpected page set for page: {self.firm.page}")
+
+    def seal(self, attempt: AttemptRecord, checked: None) -> None:
+        seal_item_receipt(
+            self.writer, self.plan, firm_page_receipt_path(self.firm.page), stage=FIRM_PAGE_STAGE, attempt=attempt,
+            root=firm_page_attempt_root(self.firm.page, attempt.attempt_id), item=_page_item(self.firm, self.digests),
         )
-        calls = dispatch.item_calls(attempt, after_sequence=previous_calls)
-        page_path = _validate_page_attempt(writer, plan, firm, attempt, calls, inputs)
-        if [Path(path).absolute() for path in written] != [writer.path(page_path)]:
-            raise BatchError(f"Firm page engine wrote an unexpected page set for page: {firm.page}")
-    except (KeyboardInterrupt, SystemExit):
-        writer.finish_attempt(attempt.attempt_id, "interrupted")
-        raise
-    except Exception as exc:
-        writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
-        raise
-    # Sealed outside the handlers: a stop during or after sealing leaves the
-    # attempt running, and the next run's recovery completes a sealed attempt.
-    seal_item_receipt(
-        writer, plan, firm_page_receipt_path(firm.page), stage=FIRM_PAGE_STAGE, attempt=attempt, root=root,
-        item=_page_item(firm, digests),
-    )
-    writer.finish_attempt(attempt.attempt_id, "completed")
+        self.writer.finish_attempt(attempt.attempt_id, "completed")
 
 
 def _current_digests(
@@ -339,11 +350,12 @@ def _current_digests(
 
 def run_firm_page_stage(
     writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, digests: dict[str, DigestCheckpoint],
-    dispatch: SummaryDispatch, *, runner: Runner | None,
+    dispatch: SummaryDispatch, *, runner: Runner | None, workers: int,
 ) -> dict[str, FirmPageCheckpoint]:
     """Reuse verified firm pages and write every other expected page in a new attempt.
 
-    Requires the complete verified digest set. Each new attempt copies every
+    Up to `workers` pages run at once. Requires the complete verified digest
+    set. Each new attempt copies every
     verified digest into its own `digests/` directory, proves the copies
     match their receipts, and passes an explicit recording context inside the
     attempt directory, bound through `dispatch`. Returns every expected
@@ -354,9 +366,11 @@ def run_firm_page_stage(
     current = _current_digests(writer, plan, batch, digests)
     inputs = _digest_inputs(writer, plan, current)
     existing = verify_firm_pages(writer, plan, current)
-    for firm in plan.firms:
-        if firm.page not in existing:
-            _page_one(writer, plan, batch, dispatch, firm, current, inputs, runner=runner)
+    pending = [
+        _FirmPageItem(writer, plan, batch, dispatch, firm, current, inputs, workers=workers)
+        for firm in plan.firms if firm.page not in existing
+    ]
+    run_items(writer, pending, workers=workers, runner=runner)
     verified = verify_firm_pages(writer, plan, current)
     if tuple(verified) != tuple(firm.page for firm in plan.firms):
         raise BatchError("Firm page stage did not publish a verified page for every expected firm")

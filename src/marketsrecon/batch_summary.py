@@ -12,6 +12,7 @@ from pathlib import Path
 
 from marketsrecon.batch_plan import BatchError, ModelSettings, engine_hashes
 from marketsrecon.batch_store import AttemptRecord, JobBusy, JobStore
+from marketsrecon.batch_workers import DEFAULT_WORKERS, latest_workers, validate_workers
 from marketsrecon.llm import Runner
 from marketsrecon.summary_digests import DigestCheckpoint, run_digest_stage, verify_digests
 from marketsrecon.summary_dispatch import (
@@ -85,6 +86,8 @@ class SummaryStatus:
     calls_used: int
     call_limit: int | None
     calls_remaining: int | None
+    # Worker processes recorded by the latest digest or firm page attempt.
+    workers: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +223,7 @@ def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
         state = replace(state, status="interrupted", error="Summary run stopped before completion")
     return SummaryStatus(
         state, plan, attempts, stages, items, completed, outputs, binding_error, len(calls), limit, remaining,
+        latest_workers(attempts),
     )
 
 
@@ -260,8 +264,9 @@ def _check_implementation(plan: SummaryPlan) -> None:
 
 def _process(
     job_dir: str | Path, summary_id: str, authorization: SummaryAuthorization | None, *,
-    runner: Runner | None, restarting: bool,
+    runner: Runner | None, restarting: bool, workers: int,
 ) -> SummaryStatus:
+    validate_workers(workers)
     store = SummaryStore(job_dir, summary_id)
     store.read_state()
     with store.writer() as writer, summary_run_guard(store.job_root):
@@ -285,9 +290,11 @@ def _process(
                 _check_implementation(plan)
                 batch = verify_batch_binding(store.job_root, plan)
                 if stage == "digests":
-                    digests = run_digest_stage(writer, plan, batch, dispatch, runner=runner)
+                    digests = run_digest_stage(writer, plan, batch, dispatch, runner=runner, workers=workers)
                 elif stage == "firm_pages":
-                    pages = run_firm_page_stage(writer, plan, batch, digests, dispatch, runner=runner)
+                    pages = run_firm_page_stage(
+                        writer, plan, batch, digests, dispatch, runner=runner, workers=workers,
+                    )
                 else:
                     run_binder_stage(writer, plan, batch, pages)
             batch = verify_batch_binding(store.job_root, plan)
@@ -310,15 +317,21 @@ def _process(
 
 def start_summary(
     job_dir: str | Path, summary_id: str, authorization: SummaryAuthorization | None = None, *,
-    runner: Runner | None = None,
+    runner: Runner | None = None, workers: int = DEFAULT_WORKERS,
 ) -> SummaryStatus:
-    """Run a queued summary plan with owner authorization and one exclusive writer."""
-    return _process(job_dir, summary_id, authorization, runner=runner, restarting=False)
+    """Run a queued summary plan with owner authorization and one exclusive writer.
+
+    Up to `workers` digests, and then up to `workers` firm pages, run at once
+    in separate worker processes; one worker runs each in this process. The
+    binder runs once. The value is recorded in each digest and firm page
+    attempt and is not part of the summary plan.
+    """
+    return _process(job_dir, summary_id, authorization, runner=runner, restarting=False, workers=workers)
 
 
 def resume_summary(
     job_dir: str | Path, summary_id: str, authorization: SummaryAuthorization | None = None, *,
-    runner: Runner | None = None,
+    runner: Runner | None = None, workers: int = DEFAULT_WORKERS,
 ) -> SummaryStatus:
     """Verify durable summary work and continue the frozen summary plan with owner authorization."""
-    return _process(job_dir, summary_id, authorization, runner=runner, restarting=True)
+    return _process(job_dir, summary_id, authorization, runner=runner, restarting=True, workers=workers)

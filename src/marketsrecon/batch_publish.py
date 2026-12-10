@@ -236,13 +236,12 @@ def _write_reconciliation(
     ))
     source_order = tuple(source.source_id for source in plan.manifest.sources)
     settings = plan.settings
-    previous_calls = dispatch.used
     result = reconcile.run_reconcile(
         paths, engine=settings.reconcile.engine, model=settings.reconcile.model, effort=settings.reconcile.effort,
         runner=runner, context=context, use_llm=settings.reconcile_use_model, near_leaf=settings.reconcile_near_leaf,
         qualifier_experiment=settings.reconcile_qualifier_mode, source_order=source_order,
     )
-    calls = dispatch.unit_calls(attempt, after_sequence=previous_calls)
+    calls = dispatch.attempt_calls(attempt)
     _verify_reconcile_recordings(store, attempt, calls, units, sealed=True)
     # The job id labels the results, so their batch id stays the same across
     # reconciliation attempts and resumes. Analyst decisions key on it.

@@ -63,7 +63,9 @@ class _Runner:
 
 
 def _invoke(capsys, runner, job, *args, code=0, error=None):
-    assert main([*map(str, args), "--job-dir", str(job)], runner=runner) == code
+    # The in-process worker keeps the fake runner's recorded calls visible to the test.
+    workers = ("--workers", "1") if args[0] in ("start", "resume") else ()
+    assert main([*map(str, args), *workers, "--job-dir", str(job)], runner=runner) == code
     captured = capsys.readouterr()
     if error is not None:
         assert error in captured.err

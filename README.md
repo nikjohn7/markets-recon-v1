@@ -112,10 +112,26 @@ Start the approved batch with the configured model runner.
 .venv/bin/python -m marketsrecon.batch_cli start --authorization "$JOB_DIR/batch-approval.json" --job-dir "$JOB_DIR/batch"
 ```
 
+Start and resume process up to three units at once by default, each in its
+own worker process. Set `--workers N` to change this, for example
+`--workers 6`; `--workers 1` processes one unit at a time in the command's own
+process. The value is an execution setting, not part of the plan, so it can
+differ between start and resume under the same approval. Every model call from
+every worker is reserved against the cumulative call limit by the one
+process that writes the job's records, and no call starts once the limit is
+exhausted. Reconciliation and export run once, after every unit has
+finished, and read the units in manifest order, so results do not depend on
+the worker count or on the order in which units finish. If a unit fails, no
+new unit starts; units already running finish and keep their checkpoints,
+and the command then reports the failure. Ctrl-C, or stopping the command's
+process, stops every worker, and each interrupted unit restarts in a new
+attempt on resume.
+
 Run status in another terminal to inspect progress offline. Its JSON shows
 job and per-source status, attempts, completed outputs, review status, output
-readiness, and calls used and remaining. The limit and remaining count are
-`null` until the batch approval is recorded.
+readiness, and calls used and remaining. Each unit attempt records the worker
+count of its run, and `workers` shows the count from the latest one. The
+limit and remaining count are `null` until the batch approval is recorded.
 
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli status --job-dir "$JOB_DIR/batch"
@@ -264,6 +280,12 @@ interrupted command exits with status 130 and keeps the finished work.
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli summary start --summary client-binder --authorization "$JOB_DIR/summary-approval.json" --job-dir "$JOB_DIR/batch"
 ```
+
+Summary start and resume take the same `--workers N` option, with the same
+default of three. Up to N digests run at once, and then up to N firm pages.
+The binder is built once, after every firm page is verified. Digest and firm
+page attempts record the worker count, and summary status shows it as
+`workers`.
 
 Run status in another terminal to inspect progress offline. Its JSON shows
 the summary state and output readiness, the selected stages, each stage's

@@ -11,7 +11,15 @@ from typing import Self
 from marketsrecon import provenance, reconcile, run, sharedevidence
 from marketsrecon.batch_plan import RECONCILE_STAGE, BatchError, BatchPlan, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter
-from marketsrecon.recording import SCHEMA_VERSION, AttemptCompletion, RecordingContext, RecordingError, content_hash, jsonable
+from marketsrecon.recording import (
+    SCHEMA_VERSION,
+    AttemptCompletion,
+    AttemptReservation,
+    RecordingContext,
+    RecordingError,
+    content_hash,
+    jsonable,
+)
 from marketsrecon.resources import PACKAGE_ROOT
 
 
@@ -320,6 +328,9 @@ class BatchDispatch:
         self.implementation_hash = provenance.implementation_hash(
             {name: digest for name, digest in self.implementation.items() if name != "results_schema.json"},
         )
+        # Sequences each attempt reserved through this dispatch. Concurrent
+        # attempts interleave in the ledger, so calls are selected by attempt.
+        self._attempt_sequences: dict[str, list[int]] = {}
         self._read_ledger()
         writer.seal_record(_archive_path(approval), approval)
 
@@ -370,11 +381,11 @@ class BatchDispatch:
         if _watermark(self.writer) != self.used:
             self.writer.write_record(_WATERMARK, {"reserved": self.used})
 
-    def unit_calls(self, attempt: AttemptRecord, *, after_sequence: int) -> tuple[CallRecord, ...]:
-        """Read this attempt's new reservations without scanning earlier attempts again."""
+    def attempt_calls(self, attempt: AttemptRecord) -> tuple[CallRecord, ...]:
+        """Read the reservations this dispatch made for one attempt, in sequence order."""
         calls = tuple(
             _read_call(self.writer, self.writer.path(_call_path(sequence)), sequence)
-            for sequence in range(after_sequence + 1, self.used + 1)
+            for sequence in self._attempt_sequences.get(attempt.attempt_id, ())
         )
         if any(call.attempt_id != attempt.attempt_id or call.scope != self.scope
                or call.binding_sha256 != self.binding or call.authorization_sha256 != self.approval_sha256
@@ -399,6 +410,16 @@ class BatchDispatch:
         self, attempt: AttemptRecord, context: RecordingContext, *,
         verify_request: Callable[[dict], None] | None = None,
     ) -> RecordingContext:
+        return replace(context, reserve_attempt=self.reservation(attempt, context, verify_request=verify_request))
+
+    def reservation(
+        self, attempt: AttemptRecord, context: RecordingContext, *,
+        verify_request: Callable[[dict], None] | None = None,
+    ) -> AttemptReservation:
+        """Return the hook that reserves each of the attempt's model calls before dispatch.
+
+        Worker processes reach the same hook through the coordinating writer.
+        """
         self._verify_attempt(attempt)
         try:
             record_dir = context.record_dir.absolute().relative_to(self.writer.root).as_posix()
@@ -435,7 +456,7 @@ class BatchDispatch:
 
             return complete
 
-        return replace(context, reserve_attempt=reserve)
+        return reserve
 
     def _verify_model(self, raw: dict) -> None:
         if self.settings.get(raw["stage"]) != ModelSettings(raw["engine"], raw["model"], raw["effort"]):
@@ -479,4 +500,5 @@ class BatchDispatch:
         self.writer.write_record(_WATERMARK, {"reserved": call.sequence})
         self.used = call.sequence
         self.grouping_used += self.scope == "grouping"
+        self._attempt_sequences.setdefault(attempt.attempt_id, []).append(call.sequence)
         return call

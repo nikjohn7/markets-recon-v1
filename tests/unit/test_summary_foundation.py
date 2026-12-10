@@ -283,11 +283,11 @@ def test_plan_requires_a_completed_batch(tmp_path):
 
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, authorization, runner=interrupt)
+        batch.start(job, authorization, runner=interrupt, workers=1)
     with pytest.raises(BatchError, match=r"completed or partially failed.*interrupted"):
         batch.plan_summary(job, "first")
 
-    batch.resume(job, authorization, runner=runner)
+    batch.resume(job, authorization, runner=runner, workers=1)
     with JobStore(job).writer() as writer:
         state = writer.update_state(status="running", outputs_ready=False)
         with pytest.raises(BatchError, match="batch or summary run is active"):
@@ -313,7 +313,7 @@ def test_summary_run_refuses_while_the_batch_writer_is_held(completed):
     with JobStore(completed.job_dir).writer():
         for operation in (batch.start_summary, batch.resume_summary):
             with pytest.raises(JobBusy, match="Batch job is busy"):
-                operation(completed.job_dir, "first", approval)
+                operation(completed.job_dir, "first", approval, workers=1)
         with pytest.raises(JobBusy, match="Batch job is busy"):
             with summary_run_guard(completed.job_dir):
                 pass
@@ -331,13 +331,13 @@ def test_batch_processing_refuses_while_a_summary_run_holds_the_guard(completed)
     with SummaryStore(completed.job_dir, plan.summary_id).writer(), summary_run_guard(completed.job_dir):
         for operation in (batch.start, batch.resume):
             with pytest.raises(JobBusy, match=r"summary run for this batch is running \(first\)"):
-                operation(completed.job_dir, authorization, runner=completed.runner)
+                operation(completed.job_dir, authorization, runner=completed.runner, workers=1)
         with summary_run_guard(completed.job_dir):
             pass  # Several summary runs may share the guard.
     assert _job_files(completed.job_dir) == before
     assert completed.runner.calls == calls
 
-    resumed = batch.resume(completed.job_dir, authorization, runner=completed.runner)
+    resumed = batch.resume(completed.job_dir, authorization, runner=completed.runner, workers=1)
     assert resumed.state.outputs_ready and completed.runner.calls == calls
 
 
@@ -371,7 +371,7 @@ def test_summary_start_requires_authorization_before_any_change(completed):
     for approval in (None, SummaryAuthorization(plan.job_id, "first", "0" * 64, 10),
                      SummaryAuthorization(plan.job_id, "other", plan.sha256, 10)):
         with pytest.raises(DispatchError, match="authorization"):
-            batch.start_summary(completed.job_dir, "first", approval)
+            batch.start_summary(completed.job_dir, "first", approval, workers=1)
     assert {path.name: path.read_bytes() for path in summary.iterdir() if path.is_file()} == before
     assert batch.summary_status(completed.job_dir, "first").state.status == "queued"
 

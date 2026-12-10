@@ -14,6 +14,8 @@ from marketsrecon import llm
 from marketsrecon import results as rc
 from marketsrecon.batch_cli import build_parser, main
 from marketsrecon.batch_store import JobStore
+from marketsrecon.summary_dispatch import read_summary_calls
+from marketsrecon.summary_store import SummaryStore
 from tests.summary_support import (
     DEFAULT_SOURCES,
     RICH_FIRMS,
@@ -271,6 +273,9 @@ def _summary_args(command, job, summary, approval=None):
     args = ["summary", command, "--summary", summary]
     if approval is not None:
         args += ["--authorization", approval]
+    if command in ("start", "resume"):
+        # The in-process worker keeps the fake runner's recorded calls visible to the test.
+        args += ["--workers", "1"]
     return [*args, "--job-dir", job]
 
 
@@ -498,9 +503,18 @@ def test_documented_summary_commands_run_as_written(tmp_path, monkeypatch, capsy
          code=130, error="Summary operation interrupted.")
     status = _run(capsys, _no_calls, *commands[2])
     assert [stage["status"] for stage in status["stages"]] == ["completed", "interrupted", "queued"]
-    runner = SummaryRunner()
-    resumed = _run(capsys, runner, *commands[3])
-    assert runner.calls == [("firm_page", firm) for firm, _ in RICH_FIRMS]
+    # The documented commands use the default worker count, so firm pages run
+    # in worker processes, and pages that finished before the stop are kept.
+    pending = sorted(item["key"] for item in status["items"]
+                     if item["stage"] == "firm_pages" and item["status"] != "completed")
+    assert RICH_FIRMS[0][1] in pending
+    resumed = _run(capsys, SummaryRunner(), *commands[3])
+    store = SummaryStore(completed.job_dir, "client-binder")
+    pages = {attempt.attempt_id: attempt.unit_id for attempt in store.attempts()}
+    new_calls = read_summary_calls(store)[status["calls_used"]:]
+    assert {call.stage for call in new_calls} == {"firm_page"}
+    assert sorted(pages[call.attempt_id] for call in new_calls) == pending
+    assert resumed["workers"] == 3
     assert resumed["state"]["outputs_ready"] is True
     assert all(Path(path).is_relative_to(tmp_path / "batch" / "summaries" / "client-binder")
                for paths in resumed["outputs"].values() for path in paths)

@@ -98,7 +98,7 @@ def test_call_limit_on_a_qualifier_page_check_stops_the_unit_and_resume_complete
 
     limited = batch.BatchAuthorization(frozen.job_id, frozen.sha256, 2)
     with pytest.raises(BatchError, match="call limit exhausted"):
-        batch.start(job, limited, runner=runner)
+        batch.start(job, limited, runner=runner, workers=1)
     assert [stage for stage, _ in runner.calls] == ["analyze", "analyze"]
     stopped = batch.status(job)
     assert stopped.state.status == "failed" and not stopped.state.outputs_ready
@@ -107,7 +107,7 @@ def test_call_limit_on_a_qualifier_page_check_stops_the_unit_and_resume_complete
     assert not list(job.glob("checkpoints/units/*.json"))
 
     renewed = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    ready = batch.resume(job, renewed, runner=runner)
+    ready = batch.resume(job, renewed, runner=runner, workers=1)
     assert ready.state.status == "completed" and ready.state.outputs_ready
     assert [(attempt.stage, attempt.status) for attempt in ready.attempts] == [
         ("unit", "failed"), ("unit", "completed"), ("reconcile", "completed"),

@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import get_ident
@@ -118,6 +118,8 @@ class AttemptRecord:
     started_at: str
     ended_at: str | None = None
     error: str | None = None
+    # Worker processes the run used; an execution setting outside the plan hash.
+    workers: int | None = field(default=None, metadata={"record_if_nonempty": True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +222,8 @@ class JobStore:
         data = self.read_record(f"attempts/{attempt_id}.json")
         try:
             attempt = AttemptRecord(**data)
-            if attempt.attempt_id != attempt_id or attempt.status not in (ATTEMPT_OUTCOMES | {"running"}):
+            if (attempt.attempt_id != attempt_id or attempt.status not in (ATTEMPT_OUTCOMES | {"running"})
+                    or (attempt.workers is not None and (type(attempt.workers) is not int or attempt.workers < 1))):
                 raise ValueError
             return attempt
         except (TypeError, ValueError) as exc:
@@ -323,10 +326,12 @@ class JobWriter(JobStore):
             self.update_state(plan_sha256=plan.sha256)
         return plan
 
-    def begin_attempt(self, stage: str, binding_sha256: str, *, unit_id: str | None = None) -> AttemptRecord:
+    def begin_attempt(
+        self, stage: str, binding_sha256: str, *, unit_id: str | None = None, workers: int | None = None,
+    ) -> AttemptRecord:
         self._require_lock()
         self.read_state()
-        attempt = AttemptRecord(uuid4().hex, stage, binding_sha256, unit_id, "running", _now())
+        attempt = AttemptRecord(uuid4().hex, stage, binding_sha256, unit_id, "running", _now(), workers=workers)
         self.seal_record(f"attempts/{attempt.attempt_id}.json", attempt)
         return attempt
 

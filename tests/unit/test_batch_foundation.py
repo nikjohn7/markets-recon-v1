@@ -201,7 +201,7 @@ def test_plans_frozen_by_an_earlier_engine_fail_explicitly(tmp_path):
         batch.status(store.root)
     for operation in (batch.start, batch.resume):
         with pytest.raises(BatchError, match=message):
-            operation(store.root, approval, runner=never_called)
+            operation(store.root, approval, runner=never_called, workers=1)
     with pytest.raises(BatchError, match=message):
         batch.plan_summary(store.root, "digest-check")
     with pytest.raises(BatchError, match="Freeze a new plan in a new job directory"):

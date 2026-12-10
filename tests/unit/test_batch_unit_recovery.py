@@ -70,7 +70,7 @@ def test_resume_restarts_entire_interrupted_group_and_uses_frozen_settings(tmp_p
     monkeypatch.setattr(run, "DEFAULT_ANALYZE_CODEX_MODEL", "a-different-default")
     extractor = _Extractor(_interrupt_on(second))
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, _approval(frozen), runner=extractor)
+        batch.start(job, _approval(frozen), runner=extractor, workers=1)
 
     interrupted = batch.status(job)
     assert interrupted.state.status == "interrupted"
@@ -84,7 +84,7 @@ def test_resume_restarts_entire_interrupted_group_and_uses_frozen_settings(tmp_p
     assert (work / "inputs" / first / "document.md").is_file()
 
     extractor.before_response = None
-    completed = batch.resume(job, _approval(frozen), runner=extractor)
+    completed = batch.resume(job, _approval(frozen), runner=extractor, workers=1)
     assert completed.state.status == "completed" and completed.state.outputs_ready
     assert completed.calls_used == 5
     assert completed.completed_outputs == ("reconcile", "export")
@@ -109,12 +109,12 @@ def test_only_one_start_or_resume_writes_and_status_stays_readable(tmp_path):
 
     extractor = _Extractor(hold_dispatch)
     with ThreadPoolExecutor() as pool:
-        pending = pool.submit(batch.start, job, _approval(frozen), runner=extractor)
+        pending = pool.submit(batch.start, job, _approval(frozen), runner=extractor, workers=1)
         try:
             assert entered.wait(10)
             for operation in (batch.start, batch.resume):
                 with pytest.raises(JobBusy, match="active writer"):
-                    operation(job, _approval(frozen), runner=extractor)
+                    operation(job, _approval(frozen), runner=extractor, workers=1)
             progress = batch.status(job)
             assert progress.state.status == "running"
             assert not progress.state.outputs_ready
@@ -136,7 +136,7 @@ def test_resume_recovers_running_attempt_after_writer_has_exited(tmp_path):
     assert progress.state.status == "interrupted"
     assert [item.status for item in progress.sources] == ["interrupted"]
     assert not progress.state.outputs_ready
-    completed = batch.resume(job, _approval(frozen), runner=_Extractor())
+    completed = batch.resume(job, _approval(frozen), runner=_Extractor(), workers=1)
     assert completed.state.outputs_ready
     assert completed.attempts[0].attempt_id == abandoned.attempt_id
     assert completed.attempts[0].status == "interrupted"
@@ -158,7 +158,7 @@ def test_resume_fails_before_dispatch_on_invalid_frozen_work(tmp_path, monkeypat
     frozen = batch.plan(source_csv, job)
     extractor = _Extractor(_interrupt_on(frozen.manifest.sources[1].source_id))
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, _approval(frozen), runner=extractor)
+        batch.start(job, _approval(frozen), runner=extractor, workers=1)
     assert not batch.status(job).state.outputs_ready
 
     if tamper == "plan":
@@ -179,7 +179,7 @@ def test_resume_fails_before_dispatch_on_invalid_frozen_work(tmp_path, monkeypat
 
     resumed = _Extractor()
     with pytest.raises(BatchError, match=message):
-        batch.resume(job, _approval(frozen), runner=resumed)
+        batch.resume(job, _approval(frozen), runner=resumed, workers=1)
     assert not resumed.calls
     assert not JobStore(job).read_state().outputs_ready
 
@@ -235,7 +235,7 @@ def test_unit_does_not_seal_incomplete_attempt_data(tmp_path, tamper, message):
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
 
     with pytest.raises(BatchError, match=message):
-        batch.start(job, approval, runner=runner)
+        batch.start(job, approval, runner=runner, workers=1)
     store = JobStore(job)
     assert stages == ["analyze", "checker"]
     assert [call.status for call in read_calls(store)] == ["success", "success"]
@@ -246,7 +246,7 @@ def test_unit_does_not_seal_incomplete_attempt_data(tmp_path, tamper, message):
         batch.status(job)
     resumed = _Extractor()
     with pytest.raises(BatchError, match=message):
-        batch.resume(job, approval, runner=resumed)
+        batch.resume(job, approval, runner=resumed, workers=1)
     assert not resumed.calls
     assert not store.read_state().outputs_ready
 
@@ -281,7 +281,7 @@ def test_unit_seals_zero_calls_repairs_and_recorded_source_failure(tmp_path, mon
         output = "unparseable response" if dispatched.count(repaired) == 1 else '{"summary": "", "candidates": []}'
         return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-    completed = batch.start(job, _approval(frozen), runner=runner)
+    completed = batch.start(job, _approval(frozen), runner=runner, workers=1)
     assert completed == batch.status(job)
     assert completed.state.status == "partially_failed" and completed.state.outputs_ready
     assert [(item.source_id, item.status) for item in completed.sources] == [
@@ -300,7 +300,7 @@ def test_source_id_model_records_has_separate_recording_and_snapshot_directories
     frozen = batch.plan(source_csv, job, outputs=("reconcile",))
     runner = _Extractor()
 
-    completed = batch.start(job, _approval(frozen), runner=runner)
+    completed = batch.start(job, _approval(frozen), runner=runner, workers=1)
 
     assert completed.state.outputs_ready and completed == batch.status(job)
     assert runner.source_ids == ["model-records"]
