@@ -292,7 +292,7 @@ def test_unrecordable_checker_payload_propagates(tmp_path):
     def runner(command, prompt):
         calls.append(prompt)
         return subprocess.CompletedProcess(command, 0, "{}", "")
-    with patch("marketsrecon.run.parse_verdicts", lambda _: {1, 2}):
+    with patch("marketsrecon.run.parse_verdicts", lambda _: [SimpleNamespace(index=0)]):
         with pytest.raises(RecordingError, match="parser payload"):
             _invoke("checker", tmp_path, runner, context)
     assert len(calls) == 1

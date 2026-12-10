@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -85,6 +86,64 @@ _QUOTE_VISUAL_JUDGMENTS = frozenset({"present_verbatim", "present_paraphrase", "
 # never sinks the whole run): unparseable/contract-breaking output after the
 # repair retries, and a non-zero engine exit.
 CHUNK_CALL_ERRORS = (LLMParseError, RuntimeError)
+
+
+def _index_problems(indexes: list[int], count: int) -> str:
+    """Describe how ``indexes`` differs from exactly one of each 0..count-1."""
+    seen = set(indexes)
+    problems = []
+    missing = [i for i in range(count) if i not in seen]
+    if missing:
+        problems.append(f"missing {missing}")
+    duplicates = sorted({i for i in indexes if indexes.count(i) > 1})
+    if duplicates:
+        problems.append(f"repeated {duplicates}")
+    unknown = sorted(i for i in seen if not 0 <= i < count)
+    if unknown:
+        problems.append(f"not submitted {unknown}")
+    return "; ".join(problems)
+
+
+def _complete_checker_parser(candidate_count: int) -> Callable[[str], list[CheckVerdict]]:
+    """``parse_verdicts`` that also requires one verdict per submitted candidate.
+
+    An incomplete response raises ``ValueError``, so the call's normal repair
+    runs. The record names ``parse_verdicts``: this check only rejects, and an
+    accepted payload is exactly that parser's.
+    """
+
+    @functools.wraps(parse_verdicts)
+    def parser(raw_response: str) -> list[CheckVerdict]:
+        verdicts = parse_verdicts(raw_response)
+        problems = _index_problems([verdict.index for verdict in verdicts], candidate_count)
+        if problems:
+            raise ValueError(f"checker response must give exactly one verdict for each candidate index "
+                             f"0 to {candidate_count - 1}: {problems}")
+        return verdicts
+
+    return parser
+
+
+def _complete_arbiter_parser(candidate_count: int) -> Callable[[str], tuple[int | None, str]]:
+    """``parse_arbitration`` that also requires an explicit, submitted winner.
+
+    ``winning_index`` must be present, either null or the index of a submitted
+    candidate. An incomplete response raises ``ValueError``, so the call's
+    normal repair runs. The record names ``parse_arbitration``: this check only
+    rejects, and an accepted payload is exactly that parser's.
+    """
+
+    @functools.wraps(parse_arbitration)
+    def parser(raw_response: str) -> tuple[int | None, str]:
+        winning_index, reasoning = parse_arbitration(raw_response)
+        if "winning_index" not in json.loads(extract_json(raw_response)):
+            raise ValueError("arbiter response must include winning_index (a candidate index or null)")
+        if winning_index is not None and winning_index >= candidate_count:
+            raise ValueError(f"winning_index must be null or a submitted candidate index "
+                             f"0 to {candidate_count - 1}")
+        return winning_index, reasoning
+
+    return parser
 
 
 @dataclass(frozen=True, slots=True)
@@ -1077,7 +1136,7 @@ def _check_candidates(
             effort=effort,
             runner=runner,
             template_vars={"conventions": conventions, "memory": memory_text},
-            parser=parse_verdicts, context=context,
+            parser=_complete_checker_parser(len(candidates)), context=context,
         )
     except RecordingError:
         raise
@@ -1333,7 +1392,7 @@ def _make_arbiter(
                 effort=effort,
                 runner=runner,
                 template_vars={"conventions": conventions_text},
-                parser=parse_arbitration, context=call_context,
+                parser=_complete_arbiter_parser(len(group)), context=call_context,
             )
         except RecordingError:
             raise
@@ -1375,9 +1434,11 @@ def _make_qualifier_page_verifier(
             input_files=(pdf_path,), visual_pdf=VisualPdfRequest(pdf_path, (page,), True),
         )
         stats["qualifier_page_attempts"] = stats.get("qualifier_page_attempts", 0) + 1
+        # Each page is checked at most once: an invalid or rate-limited answer
+        # fails this page's check without a repair or a retry.
         return call_parsed(
             QUALIFIER_VISUAL_PROMPT, inputs, engine=engine, model=model, effort=effort, runner=runner,
-            parser=parse, context=call_context, max_repair_attempts=0,
+            parser=parse, context=call_context, max_repair_attempts=0, rate_limit_retries=0,
         ).payload
 
     return verify
