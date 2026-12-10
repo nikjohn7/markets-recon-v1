@@ -23,7 +23,7 @@ class DisplayLocatorTest(unittest.TestCase):
         self.assertEqual("p.5 - 'Fixed Income Views' grid", display_locator("p.5 - 'Fixed Income Views' grid"))
 
     def test_char_offsets_render_blank(self) -> None:
-        # HTML / transcript chunk offsets mean nothing to a reader (client decision 10).
+        # HTML / transcript chunk offsets mean nothing to a reader.
         self.assertEqual("", display_locator("char:0-8000"))
         self.assertEqual("", display_locator(" char:16000-24000 "))
 

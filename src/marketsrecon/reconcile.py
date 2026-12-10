@@ -110,7 +110,7 @@ SHORT_LABEL_MAX_TOKENS = 2
 # Locked categories whose leaves describe one dimension in vocabularies the
 # token lanes cannot bridge ("Duration - Long" vs "Long-Dated Bonds"). Two of
 # their leaves pair only when the firm has a row on each from the same source
-# with the same view (task 06). The judge still decides every merge.
+# with the same view. The judge still decides every merge.
 SIBLING_CATEGORIES = frozenset({"Fixed Income - Duration"})
 
 # Near-leaf grouping relationships the model may return.
@@ -823,7 +823,7 @@ def _decide_recorded_key(firm: str, leaf: str, members: list[Row], scope: Verdic
     if scope.verdict == VERDICT_NEEDS_HUMAN:
         return keep_all(ACTION_NEEDS_HUMAN)
 
-    # Distinct claims (client decision 2026-10): the deliverable is ONE row per
+    # Distinct claims (client requirement): the deliverable is ONE row per
     # firm and asset, so distinct claims go through the same merge / precedence
     # ladder as a same claim; the surviving row records that the other claim
     # existed and why it was read as distinct, and the losing row is visible in

@@ -424,7 +424,7 @@ class ConflictRuleTests(unittest.TestCase):
                           "decided_by_recency": 1}, reconcile.conflict_outcomes(decisions))
 
     def test_distinct_claims_resolve_by_the_ladder_to_one_row(self) -> None:
-        # Client decision 2026-10: one row per firm and asset. Distinct claims
+        # Client requirement: one row per firm and asset. Distinct claims
         # go through the same ladder; the loser is a superseded failure row and
         # the kept row names it.
         rows = [_row(view="O", source="Strategic", date="01/06/2026"), _row(view="U", source="Tactical", date="08/07/2026")]

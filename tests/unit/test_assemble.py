@@ -1267,7 +1267,7 @@ class CallLanguageOutputTest(unittest.TestCase):
 
 
 class StatedBeatsImpliedTest(unittest.TestCase):
-    """Deterministic stated-beats-implied resolution (client decision 5): a
+    """Deterministic stated-beats-implied resolution (client rule): a
     same-leaf conflict between a stated call and an implied one is resolved
     without the arbiter - stated wins, the implied side is logged as a flagged
     recommendation."""

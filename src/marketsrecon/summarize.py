@@ -44,7 +44,7 @@ class SummarizeError(RuntimeError):
 
 
 # --------------------------------------------------------------------------- #
-# Task 1 plumbing - map a frozen run's artifacts back to per-source inputs
+# Digest plumbing - map a frozen run's artifacts back to per-source inputs
 # --------------------------------------------------------------------------- #
 
 
@@ -205,7 +205,7 @@ def _versioned_digest_path(out_dir: Path, document: rc.DocumentVersion) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# Task 1 - Stage 1 per-source digest
+# Stage 1 - per-source digest
 # --------------------------------------------------------------------------- #
 
 _STANCE_WORDS = frozenset({"overweight", "neutral", "underweight", "uncertain", "mixed"})

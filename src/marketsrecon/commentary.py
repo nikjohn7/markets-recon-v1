@@ -9,7 +9,7 @@ so every stage that writes or merges a row works on the SAME four fields:
 - `Reasoning`         - why the view was read that way (one segment per source)
 - `Verbatim Evidence` - the exact supporting text, nothing else
 - `Locator`           - page (PDF) or blank (HTML / transcript: the quote is
-                        the locator, client decision 10)
+                        the locator)
 - `Reviewer Notes`    - second-reader, arbiter, evidence-check and reconcile
                         notes; everything that is about the call rather than
                         from the document
@@ -19,7 +19,7 @@ merged rows keep every segment, labeled by source title, joined by
 `SEGMENT_SEP` in each column. `Full Commentary` is still written for internal
 consumers (reconcile scope gate, eval) and is RENDERED from these
 fields, never edited on its own. `parse_full_commentary` recovers the fields
-from a legacy row (the July master) so an old file can be exported in the new
+from a legacy row (an earlier master output) so an old file can be exported in the new
 shape without re-running any model.
 """
 
@@ -42,8 +42,8 @@ _SEGMENT_SPLIT = re.compile(r"\s+\|\|\|\|\s+")
 STRUCTURED_COLUMNS = ("Reasoning", "Verbatim Evidence", "Locator", "Reviewer Notes")
 
 # Locators of the form `char:<start>-<end>` are chunk offsets into an HTML or
-# transcript snapshot: meaningless to a reader. Client decision 10: HTML/web
-# sources are located by exact phrase only, so these render blank.
+# transcript snapshot: meaningless to a reader. HTML/web sources are located
+# by exact phrase only, so these render blank.
 _CHAR_LOCATOR = re.compile(r"^\s*char:\d+-\d+\s*(?:[—–-]\s*)?(?P<rest>.*)$", re.IGNORECASE)
 
 

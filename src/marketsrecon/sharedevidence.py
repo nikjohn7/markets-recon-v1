@@ -21,8 +21,8 @@ Two entry points:
 - `gate_entries` - called inside `marketsrecon.assemble` for every new run, on the
   survivors of cross-leaf dedup.
 - the CLI (`python -m marketsrecon.sharedevidence --output …`) - the same gate over an
-  existing output.csv (the July master), writing a new output next to an audit
-  file; the input is never edited in place.
+  existing output.csv (for example an earlier master output), writing a new output
+  next to an audit file; the input is never edited in place.
 """
 
 from __future__ import annotations
