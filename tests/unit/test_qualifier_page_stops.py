@@ -159,3 +159,46 @@ def test_only_a_plain_recording_failure_ends_the_optional_page_checks(tmp_path):
 
     with pytest.raises(Stop):
         run._verify_pdf_qualifiers(pending, failing(Stop("synthetic stop")))
+
+
+def _blank_pdf(path, pages):
+    with pypdfium2.PdfDocument.new() as document:
+        for _ in range(pages):
+            document.new_page(612, 792).close()
+        document.save(path)
+    return path
+
+
+@pytest.mark.parametrize("kind", ["pdf", "printed_html", "paired"])
+def test_every_pdf_read_source_records_its_page_count_and_scopes_its_pages(tmp_path, monkeypatch, kind):
+    """Ingest always counts a PDF it reads by pages, so the qualifier scope never collapses to no pages."""
+    monkeypatch.setattr(ingest, "_ocr_pdf_pages", lambda path, pages, runner=None: ({}, "OCR not run"))
+    pdf = _blank_pdf(tmp_path / "input.pdf", 3)
+    common = {"source_id": "synthetic-note", "firm": "Synthetic Firm", "date": "", "source": "Research note",
+              "url": "https://example.test/note", "resolved_url": "https://example.test/note"}
+    printer = None
+    if kind == "pdf":
+        source = ingest.SourceRecord(**common, source_type="pdf", local_path=pdf)
+    elif kind == "printed_html":
+        monkeypatch.setattr(ingest, "_fetch_html", lambda *args, **kwargs: "<html>" + '<img src="c.png">' * 6 + "</html>")
+        source = ingest.SourceRecord(**common, source_type="html")
+        printer = lambda url, output: output.write_bytes(pdf.read_bytes())
+    else:
+        note = tmp_path / "note.md"
+        note.write_text(STANCE + "\n", encoding="utf-8")
+        monkeypatch.setattr(pdfinventory, "inventory_selection",
+                            lambda *args: SimpleNamespace(selected_pages=(2,), shadow_addition_pages=()))
+        source = ingest.SourceRecord(**common, source_type="md", local_path=note, pdf_path=pdf)
+
+    ingested = ingest.create_snapshot(source, tmp_path / "work", printer=printer)
+    scope = run._qualifier_page_scope(ingested)
+
+    if kind == "paired":
+        assert ingested.pdf_page_count == 3 and scope.pdf_path == ingested.pdf_native_path
+        assert scope.selected_pages == frozenset({2})
+    else:
+        assert ingested.printed_pdf is (kind == "printed_html")
+        assert ingested.page_count == 3 and scope.pdf_path == ingested.native_source_path
+        assert scope.selected_pages == frozenset({1, 2, 3})
+    for page in scope.selected_pages:
+        scope.require(scope.pdf_path, page)

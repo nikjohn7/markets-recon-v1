@@ -348,20 +348,39 @@ def test_the_binder_is_formatted_unless_the_plan_turns_formatting_off(completed,
         assert paragraphs.count(paragraph) == len(RICH_FIRMS)
 
 
-class _UnlinkedMarkdownRunner(SummaryRunner):
-    """Answers firm pages whose prose keeps a Markdown link the binder cannot format."""
+class _PlainMarkdownRunner(SummaryRunner):
+    """Answers firm pages whose prose keeps Markdown characters the formatter leaves as text."""
 
     @staticmethod
     def _firm_page(inputs: dict) -> str:
         page = SummaryRunner._firm_page(inputs)
-        return page.replace("## Sources", "See [the appendix](https://example.test/appendix).\n\n## Sources", 1)
+        prose = ("Names such as `__init__` stay, a lone ` mark stays, an unbalanced **mark stays, "
+                 "and a link to [the appendix](https://example.test/appendix) stays.")
+        return page.replace("## Sources", prose + "\n\n## Sources", 1)
+
+
+def test_a_formatted_binder_keeps_plain_markdown_characters_and_seals(completed):
+    plan = _plan(completed, title="Example outlook binder")
+    assert plan.settings.format_markdown
+    progress = batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
+                                   runner=_PlainMarkdownRunner())
+    assert progress.state.outputs_ready and "binder" in progress.completed_stages
+
+
+class _NonWebSourceRunner(SummaryRunner):
+    """Answers firm pages whose Sources list links a non-web address."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        return page.replace("## Sources\n", "## Sources\n- [Mirror](ftp://example.test/mirror)\n", 1)
 
 
 def test_a_binder_that_fails_verification_stops_before_sealing(completed):
     plan = _plan(completed, title="Example outlook binder")
-    with pytest.raises(BatchError, match="Binder stage stopped before sealing: .*Markdown markers remain"):
+    with pytest.raises(BatchError, match="Binder stage stopped before sealing: .*not http\\(s\\) links"):
         batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
-                            runner=_UnlinkedMarkdownRunner())
+                            runner=_NonWebSourceRunner())
     progress = batch.summary_status(completed.job_dir, plan.summary_id)
     [binder_attempt] = [attempt for attempt in progress.attempts if attempt.stage == "binder"]
     assert binder_attempt.status == "failed" and "binder failed verification" in binder_attempt.error

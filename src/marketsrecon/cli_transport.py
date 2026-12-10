@@ -670,7 +670,7 @@ class CliTransport:
     def _private_copy(self, original: Path, copy: Path, expected: Mapping[str, str]) -> str:
         recorded, digest = self._copy_recorded(original, copy, expected, "document to read")
         if digest != recorded:
-            raise CallRejected("the document changed after its hash was recorded")
+            raise TransportStop("the document changed after its hash was recorded")
         return digest
 
 

@@ -613,8 +613,31 @@ def bind_pages(
     return out_path
 
 
-# A Markdown marker that a formatted binder paragraph must no longer show.
-_BINDER_MARKDOWN_LEFTOVER = re.compile(r"\*\*|__|\]\(|`|^\s*#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s")
+def _unconverted_markdown(text: str) -> bool:
+    """Whether a plain paragraph still holds a heading or bullet the formatter converts."""
+    return bool(_SUBHEADING.fullmatch(text) or _SUB_BULLET.fullmatch(text))
+
+
+def _formatted_plain_texts(markdown: str) -> list[str]:
+    """The plain paragraphs that Markdown formatting deliberately keeps for a page.
+
+    A heading or bullet written inside a code span keeps its marks once the
+    span is removed, because the formatter matches headings before it removes
+    code spans and only reformats a bullet that was outside one.
+    """
+    kept = []
+    for raw_line in markdown.splitlines():
+        line = raw_line.rstrip()
+        if (not line.strip() or line.startswith(("# ", "## ", "- ", "* "))
+                or re.match(r"^\d+\.\s+", line)):
+            continue
+        text = _strip_inline(line)
+        if _SUBHEADING.fullmatch(text):
+            continue
+        text = _CODE_SPAN.sub(r"\2", text)
+        if not _SUB_BULLET.fullmatch(text):
+            kept.append(text)
+    return kept
 
 
 def _page_heading(markdown: str, *, format_markdown: bool) -> str | None:
@@ -652,7 +675,9 @@ def verify_binder_document(
     requested), one firm heading per page in page order, exactly one page break
     after the title and between consecutive firms, the Sources hyperlinks of
     every page in order with http(s) targets, and, when Markdown formatting is
-    on, no leftover Markdown markers. ``expected_pages`` is the number of firm
+    on, no plain paragraph holding a heading (three to six marks) or bullet that
+    the formatter should have converted. Other characters such as backticks,
+    underscores or asterisks are page text the formatter keeps. ``expected_pages`` is the number of firm
     pages the caller expects. Raises ``SummarizeError`` naming each failed check.
     """
     from urllib.parse import urlsplit
@@ -709,11 +734,12 @@ def verify_binder_document(
         problems.append("source hyperlinks differ from the pages' Sources links")
 
     if format_markdown:
-        leftovers = []
-        for paragraph in body.iter(qn("w:p")):
-            text = "".join(node.text or "" for node in paragraph.iter(qn("w:t")))
-            if _BINDER_MARKDOWN_LEFTOVER.search(text):
-                leftovers.append(text[:120])
+        kept = {text for page in pages for text in _formatted_plain_texts(page)}
+        leftovers = [
+            paragraph.text[:120] for paragraph in paragraphs
+            if paragraph.style.name == "Normal" and _unconverted_markdown(paragraph.text)
+            and paragraph.text not in kept
+        ]
         if leftovers:
             problems.append(f"Markdown markers remain in {len(leftovers)} paragraphs, first {leftovers[0]!r}")
 

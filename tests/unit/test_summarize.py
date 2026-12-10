@@ -423,23 +423,55 @@ def test_a_binder_that_differs_from_its_pages_fails_verification(tmp_path, chang
         verify_binder_document(binder, pages, **options)
 
 
-@pytest.mark.parametrize("pages, problem", [
-    ({**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note](ftp://example.test/beta)\n"},
-     "source hyperlinks are not http(s) links"),
-    ({**_BINDER_PAGES, "beta.md": "# Beta\n\nSee [the appendix](https://example.test/a).\n\n## Sources\n"},
-     "Markdown markers remain"),
-    ({**_BINDER_PAGES, "beta.md": "# Beta\n\nAn unbalanced **marker stays.\n\n## Sources\n"},
-     "Markdown markers remain"),
-])
-def test_a_binder_with_bad_links_or_markdown_leftovers_fails_verification(tmp_path, pages, problem):
+def test_a_binder_with_a_non_web_source_link_fails_verification(tmp_path):
+    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note](ftp://example.test/beta)\n"}
     binder, directory = _bound(tmp_path, pages=pages)
-    with pytest.raises(SummarizeError, match=re.escape(problem)):
+    with pytest.raises(SummarizeError, match=re.escape("source hyperlinks are not http(s) links")):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+_PLAIN_MARKDOWN_PAGE = (
+    "# Gamma\n\nGamma keeps `__init__` names, a lone ` mark, an unbalanced **mark and snake__case.\n\n"
+    "See [the appendix](https://example.test/appendix).\n\n`### Literal heading`\n\n## Equities\n"
+    "- Uses `__init__` style names and a lone ` tick.\n- Prefers snake__case and 3. numbered aside\n\n"
+    "## Sources\n- [Gamma note](https://example.test/gamma)\n"
+)
+
+
+@pytest.mark.parametrize("pages", [_TRICKY_PAGES, {"gamma.md": _PLAIN_MARKDOWN_PAGE}],
+                         ids=["tricky-pages", "plain-markdown-characters"])
+def test_a_formatted_binder_with_kept_markdown_characters_passes_verification(tmp_path, pages):
+    binder, directory = _bound(tmp_path, pages=pages)
+    if "gamma.md" in pages:
+        kept = [paragraph.text for paragraph in Document(str(binder)).paragraphs if paragraph.style.name == "Normal"]
+        assert "### Literal heading" in kept
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True,
+                           expected_pages=len(pages))
+
+
+def _replace_paragraph_text(binder, old, new):
+    document = Document(str(binder))
+    [paragraph] = [paragraph for paragraph in document.paragraphs if paragraph.text == old]
+    paragraph.runs[0].text = new
+    document.save(str(binder))
+
+
+def test_an_unformatted_binder_fails_verification_when_formatting_is_on(tmp_path):
+    binder, directory = _bound(tmp_path, format_markdown=False)
+    with pytest.raises(SummarizeError, match=r"Markdown markers remain in 2 paragraphs, first '### Credit'"):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+@pytest.mark.parametrize("leftover", ["#### Unconverted heading", "+ Unconverted bullet", "-\tTabbed bullet"])
+def test_a_plain_paragraph_left_as_a_heading_or_bullet_fails_verification(tmp_path, leftover):
+    binder, directory = _bound(tmp_path)
+    _replace_paragraph_text(binder, "Framing with code.", leftover)
+    with pytest.raises(SummarizeError, match=f"Markdown markers remain in 1 paragraphs, first {re.escape(repr(leftover))}"):
         verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
 
 
 def test_markdown_leftovers_are_checked_only_when_formatting_is_on(tmp_path):
-    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\nAn unbalanced **marker stays.\n\n## Sources\n"}
-    binder, directory = _bound(tmp_path, pages=pages, format_markdown=False)
+    binder, directory = _bound(tmp_path, format_markdown=False)
     verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=False, expected_pages=2)
 
 

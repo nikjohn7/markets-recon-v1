@@ -308,6 +308,26 @@ def test_summary_digest_reads_a_private_copy_of_the_whole_document(tmp_path, hom
     assert _scratch_is_clean(tmp_path)
 
 
+def test_a_document_changed_after_its_hash_was_recorded_stops_before_launch(tmp_path, home):
+    document = tmp_path / "outlook.md"
+    document.write_text("# Synthetic outlook\n\nWe are overweight synthetic equities.\n", encoding="utf-8")
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success('{"ok": true}'), "", 0)])
+
+    def reserve(context, record):
+        document.write_text("# Synthetic outlook\n\nWe are underweight synthetic equities.\n", encoding="utf-8")
+        return lambda path, record: None
+
+    context = RecordingContext("transport", tmp_path / "records", "digest", input_files=(document,),
+                               document_read=document, reserve_attempt=reserve)
+    with pytest.raises(cli_transport.TransportStop, match="document changed after its hash was recorded"):
+        _call(transport, tmp_path, engine="claude", context=context, parser=json.loads,
+              inputs={"native_source_path": str(document.resolve())})
+    assert launcher.launches == []
+    [record] = _records(tmp_path / "records")
+    assert record["status"] == "runner_error"
+    assert _scratch_is_clean(tmp_path)
+
+
 def test_summary_calls_request_the_document_read_and_three_rate_limit_retries(tmp_path, monkeypatch):
     from tests.unit.test_stage_recording import _invoke
 
