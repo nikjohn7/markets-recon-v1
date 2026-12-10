@@ -51,10 +51,14 @@ SUMMARY_ATTEMPT_STAGES = (DIGEST_STAGE, FIRM_PAGE_STAGE, BINDER_STAGE)
 COMMON_RECEIPT_DETAILS = (
     "attempt_id", "batch_plan_sha256", "reconcile_receipt_sha256", "results_content_sha256",
 )
+_BATCH_BUSY = (
+    "Batch job is busy (processing, status, or summary planning); "
+    "retry the summary start or resume when it is free"
+)
 _READY_BATCH = frozenset({"completed", "partially_failed"})
 _RECONCILE_RECEIPT = Path("checkpoints/reconcile.json")
 _RESULTS = Path("reconciled/results.json")
-_STALE = "Summary plan is stale or the batch results are invalid; create a new summary plan"
+STALE_SUMMARY_PLAN = "Summary plan is stale or the batch results are invalid; create a new summary plan"
 
 
 def digest_attempt_root(source_id: str, attempt_id: str) -> Path:
@@ -95,6 +99,9 @@ class SummaryState:
 class SummaryStore(JobStore):
     """Read one summary plan's records inside its batch job directory."""
 
+    record_label = "summary"
+    writer_label = "summary"
+
     def __init__(self, job_dir: str | Path, summary_id: str):
         self.summary_id = validate_summary_id(summary_id)
         self.job_root = _job_path(job_dir)
@@ -120,9 +127,12 @@ class SummaryStore(JobStore):
                 writer._owner = None
 
     def read_state(self, *, missing_ok: bool = False) -> SummaryState | None:
-        payload = self.read_record("summary.json", missing_ok=missing_ok)
+        """Read the summary state; without `missing_ok`, a missing state says no summary plan exists."""
+        payload = self.read_record("summary.json", missing_ok=True)
         if payload is None:
-            return None
+            if missing_ok:
+                return None
+            raise BatchError(f"No summary plan exists for summary ID {self.summary_id}; run summary plan first")
         try:
             state = SummaryState(**payload)
             if (state.summary_id != self.summary_id or state.status not in SUMMARY_STATUSES
@@ -177,6 +187,11 @@ class SummaryWriter(SummaryStore, JobWriter):
             if existing.sha256 != plan.sha256:
                 raise BatchError(f"Summary plan already exists with different content: {self.summary_id}")
             return existing
+        # A creation that stopped after sealing plan.json completes here when the
+        # content is identical.
+        sealed = self.read_record("plan.json", missing_ok=True)
+        if sealed is not None and SummaryPlan.from_payload(sealed).sha256 != plan.sha256:
+            raise BatchError(f"Summary plan already exists with different content: {self.summary_id}")
         self.seal_record("plan.json", plan)
         self.seal_record("summary.json", SummaryState(
             plan.summary_id, plan.job_id, "queued", plan.sha256, False, _now(),
@@ -370,7 +385,7 @@ def verify_batch_binding(job_dir: str | Path, plan: SummaryPlan) -> VerifiedBatc
         if ("firm_pages" in plan.stages) and expected_firms(batch.results) != plan.firms:
             raise BatchError("Expected firm pages changed")
     except BatchError as exc:
-        raise BatchError(f"{_STALE}: {exc}") from exc
+        raise BatchError(f"{STALE_SUMMARY_PLAN}: {exc}") from exc
     return batch
 
 
@@ -390,7 +405,7 @@ def verify_source_run(batch: VerifiedBatch, plan: SummaryPlan, source_id: str) -
     except BatchError as exc:
         raise BatchError(f"Unit checkpoint for source {source_id} does not verify: {exc}") from exc
     if checkpoint.receipt.sha256 != source.unit_receipt_sha256:
-        raise BatchError(f"{_STALE}: unit receipt changed for source {source_id}")
+        raise BatchError(f"{STALE_SUMMARY_PLAN}: unit receipt changed for source {source_id}")
     run_dir = checkpoint.run_dir
     work_dir = run_dir.parent / "work" / run_dir.name
     if not (work_dir / source_id).is_dir():
@@ -436,7 +451,8 @@ def batch_exclusive_guard(writer: JobWriter) -> Iterator[None]:
 def summary_run_guard(job_dir: str | Path) -> Iterator[None]:
     """Hold the summary side of the exclusion for the whole summary run.
 
-    Takes the batch writer briefly (refusing while batch processing runs),
+    Takes the batch writer briefly (refusing while batch processing, batch
+    status or a summary plan holds it),
     confirms the batch is complete with outputs ready, takes a shared lock on
     `<job>/.summary-runs.lock`, releases the batch writer and keeps the shared
     lock until the context exits. Batch processing refuses while it is held.
@@ -448,11 +464,11 @@ def summary_run_guard(job_dir: str | Path) -> Iterator[None]:
             try:
                 writer = briefly.enter_context(batch.writer())
             except JobBusy as exc:
-                raise JobBusy("Batch job is running; start or resume the summary run after it stops") from exc
+                raise JobBusy(_BATCH_BUSY) from exc
             require_ready_batch(writer.read_state())
             lock = held.enter_context(writer.path(SUMMARY_RUNS_LOCK).open("a"))
             try:
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise JobBusy("Batch job is running; start or resume the summary run after it stops") from exc
+                raise JobBusy(_BATCH_BUSY) from exc
         yield

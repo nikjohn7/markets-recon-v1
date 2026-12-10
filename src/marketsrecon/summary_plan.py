@@ -17,7 +17,7 @@ from typing import Self
 from marketsrecon import llm, summarize
 from marketsrecon import results as rc
 from marketsrecon.batch_plan import BatchError, BatchPlan, ModelSettings, engine_hashes
-from marketsrecon.engine_settings import resolve_engine_settings
+from marketsrecon.engine_settings import resolve_engine_settings, resolve_model
 from marketsrecon.ingest import slugify
 from marketsrecon.recording import content_hash
 
@@ -69,7 +69,7 @@ def default_firm_page_settings() -> ModelSettings:
 
 def _resolve_defaults(engine: str, default_model: str | None, effort: str | None) -> ModelSettings:
     # The summary command fills an omitted model the same way before calling the engine.
-    model = summarize._resolve_model(engine, None, default_model)
+    model = resolve_model(engine, None, default_model)
     try:
         model, effort = resolve_engine_settings(engine, model, effort)
     except (KeyError, ValueError) as exc:

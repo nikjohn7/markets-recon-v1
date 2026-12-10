@@ -42,6 +42,7 @@ from marketsrecon.summary_plan import ExpectedFirm, SummaryPlan
 from marketsrecon.summary_store import (
     BINDER_STAGE,
     FIRM_PAGE_STAGE,
+    STALE_SUMMARY_PLAN,
     SummaryWriter,
     VerifiedBatch,
     attempt_artifacts,
@@ -53,9 +54,6 @@ from marketsrecon.summary_store import (
     read_item_receipt,
     seal_item_receipt,
 )
-
-
-_STALE = "Summary plan is stale or the batch results are invalid; create a new summary plan"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +131,7 @@ def _check_results(plan: SummaryPlan, batch: VerifiedBatch) -> None:
         if data.content_sha256 != plan.batch.results_content_sha256:
             raise BatchError("Authoritative results content version changed")
     except (OSError, ValueError, BatchError) as exc:
-        raise BatchError(f"{_STALE}: {exc}") from exc
+        raise BatchError(f"{STALE_SUMMARY_PLAN}: {exc}") from exc
 
 
 def _verify_model_records(
@@ -234,8 +232,7 @@ def _validate_page_attempt(
 
 
 def verify_firm_pages(
-    store: JobStore, plan: SummaryPlan, batch: VerifiedBatch, digests: dict[str, DigestCheckpoint], *,
-    active: bool = False,
+    store: JobStore, plan: SummaryPlan, digests: dict[str, DigestCheckpoint], *, active: bool = False,
 ) -> dict[str, FirmPageCheckpoint]:
     """Verify every published firm page receipt, keyed by page name in plan order.
 
@@ -311,16 +308,18 @@ def _page_one(
         page_path = _validate_page_attempt(writer, plan, firm, attempt, calls, inputs)
         if [Path(path).absolute() for path in written] != [writer.path(page_path)]:
             raise BatchError(f"Firm page engine wrote an unexpected page set for page: {firm.page}")
-        seal_item_receipt(
-            writer, plan, firm_page_receipt_path(firm.page), stage=FIRM_PAGE_STAGE, attempt=attempt, root=root,
-            item=_page_item(firm, digests),
-        )
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
         raise
     except Exception as exc:
         writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
         raise
+    # Sealed outside the handlers: a stop during or after sealing leaves the
+    # attempt running, and the next run's recovery completes a sealed attempt.
+    seal_item_receipt(
+        writer, plan, firm_page_receipt_path(firm.page), stage=FIRM_PAGE_STAGE, attempt=attempt, root=root,
+        item=_page_item(firm, digests),
+    )
     writer.finish_attempt(attempt.attempt_id, "completed")
 
 
@@ -352,11 +351,11 @@ def run_firm_page_stage(
         raise BatchError("Summary plan does not select firm pages")
     current = _current_digests(writer, plan, batch, digests)
     inputs = _digest_inputs(writer, plan, current)
-    existing = verify_firm_pages(writer, plan, batch, current)
+    existing = verify_firm_pages(writer, plan, current)
     for firm in plan.firms:
         if firm.page not in existing:
             _page_one(writer, plan, batch, dispatch, firm, current, inputs, runner=runner)
-    verified = verify_firm_pages(writer, plan, batch, current)
+    verified = verify_firm_pages(writer, plan, current)
     if tuple(verified) != tuple(firm.page for firm in plan.firms):
         raise BatchError("Firm page stage did not publish a verified page for every expected firm")
     return verified
@@ -404,7 +403,7 @@ def _validate_binder_attempt(store: JobStore, attempt: AttemptRecord, inputs: li
 
 
 def verify_binder(
-    store: JobStore, plan: SummaryPlan, batch: VerifiedBatch, pages: dict[str, FirmPageCheckpoint],
+    store: JobStore, plan: SummaryPlan, pages: dict[str, FirmPageCheckpoint],
 ) -> BinderCheckpoint | None:
     """Verify the binder receipt against the plan, the firm page receipts and its artifacts.
 
@@ -453,14 +452,14 @@ def run_binder_stage(
     digests = verify_digests(writer, plan, batch)
     if tuple(digests) != tuple(source.source_id for source in plan.sources):
         raise BatchError("Binder requires a verified digest for every included source")
-    current = verify_firm_pages(writer, plan, batch, digests)
+    current = verify_firm_pages(writer, plan, digests)
     if tuple(current) != expected or any(
             current[page].receipt.sha256 != pages[page].receipt.sha256
             or current[page].page_path != pages[page].page_path for page in expected):
         raise BatchError("Firm page receipts changed or are missing before binding")
     inputs = _page_inputs(writer, plan, current)
 
-    existing = verify_binder(writer, plan, batch, current)
+    existing = verify_binder(writer, plan, current)
     if existing is not None:
         return existing
 
@@ -476,18 +475,20 @@ def run_binder_stage(
         if Path(written).absolute() != writer.path(binder):
             raise BatchError("Binder engine wrote an unexpected binder path")
         _validate_binder_attempt(writer, attempt, inputs)
-        seal_item_receipt(
-            writer, plan, binder_receipt_path(), stage=BINDER_STAGE, attempt=attempt, root=root,
-            item=_binder_item(current),
-        )
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
         raise
     except Exception as exc:
         writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
         raise
+    # Sealed outside the handlers: a stop during or after sealing leaves the
+    # attempt running, and the next run's recovery completes a sealed attempt.
+    seal_item_receipt(
+        writer, plan, binder_receipt_path(), stage=BINDER_STAGE, attempt=attempt, root=root,
+        item=_binder_item(current),
+    )
     writer.finish_attempt(attempt.attempt_id, "completed")
-    checkpoint = verify_binder(writer, plan, batch, current)
+    checkpoint = verify_binder(writer, plan, current)
     if checkpoint is None:
         raise BatchError("Binder stage did not publish a verified binder")
     return checkpoint

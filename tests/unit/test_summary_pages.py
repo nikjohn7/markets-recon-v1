@@ -337,7 +337,7 @@ def test_binder_stage_refuses_an_incomplete_page_set(completed):
         frozen = writer.read_plan()
         verified_batch = verify_batch_binding(completed.job_dir, frozen)
         digests = verify_digests(writer, frozen, verified_batch)
-        pages = verify_firm_pages(writer, frozen, verified_batch, digests)
+        pages = verify_firm_pages(writer, frozen, digests)
         assert tuple(pages) == _PAGES
         before = writer.attempts()
         for incomplete in ({key: pages[key] for key in _PAGES[:-1]}, {}, None):

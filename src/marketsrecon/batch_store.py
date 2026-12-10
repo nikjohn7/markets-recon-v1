@@ -142,6 +142,10 @@ class Receipt:
 class JobStore:
     """Read atomic job records and obtain exclusive access for mutation."""
 
+    # Names the records in error messages; summary stores say "summary".
+    record_label = "batch"
+    writer_label = "job"
+
     def __init__(self, root: str | Path):
         self.root = _job_path(root)
 
@@ -149,7 +153,7 @@ class JobStore:
         name = _relative_name(relative)
         path = self.root / name
         if path.resolve() != path:
-            raise BatchError(f"Batch path traverses a symbolic link: {name}")
+            raise BatchError(f"{self.record_label.capitalize()} path traverses a symbolic link: {name}")
         return path
 
     @contextmanager
@@ -173,9 +177,9 @@ class JobStore:
         except FileNotFoundError:
             if missing_ok:
                 return None
-            raise BatchError(f"Missing batch record: {relative}") from None
+            raise BatchError(f"Missing {self.record_label} record: {relative}") from None
         except (OSError, ValueError) as exc:
-            raise BatchError(f"Cannot read batch record: {relative}") from exc
+            raise BatchError(f"Cannot read {self.record_label} record: {relative}") from exc
         try:
             if set(envelope) != {"schema_version", "sha256", "payload"}:
                 raise ValueError
@@ -184,7 +188,7 @@ class JobStore:
                     or not isinstance(payload, dict) or envelope["sha256"] != content_hash(payload)):
                 raise ValueError
         except (TypeError, ValueError, KeyError) as exc:
-            raise BatchError(f"Batch record checksum or format is invalid: {relative}") from exc
+            raise BatchError(f"{self.record_label.capitalize()} record checksum or format is invalid: {relative}") from exc
         return payload
 
     def read_state(self, *, missing_ok: bool = False) -> JobState | None:
@@ -212,7 +216,7 @@ class JobStore:
 
     def read_attempt(self, attempt_id: str) -> AttemptRecord:
         if len(attempt_id) != 32 or any(char not in "0123456789abcdef" for char in attempt_id):
-            raise BatchError("Invalid batch attempt ID")
+            raise BatchError(f"Invalid {self.record_label} attempt ID")
         data = self.read_record(f"attempts/{attempt_id}.json")
         try:
             attempt = AttemptRecord(**data)
@@ -220,7 +224,7 @@ class JobStore:
                 raise ValueError
             return attempt
         except (TypeError, ValueError) as exc:
-            raise BatchError("Invalid batch attempt record") from exc
+            raise BatchError(f"Invalid {self.record_label} attempt record") from exc
 
     def attempts(self) -> tuple[AttemptRecord, ...]:
         records = [self.read_attempt(path.stem) for path in self.path("attempts").glob("*.json")]
@@ -229,11 +233,11 @@ class JobStore:
     def _artifact(self, relative: str | Path) -> Artifact:
         path = self.path(relative)
         if not path.is_file():
-            raise BatchError(f"Missing batch artifact: {relative}")
+            raise BatchError(f"Missing {self.record_label} artifact: {relative}")
         try:
             return Artifact(_relative_name(relative), file_sha256(path), path.stat().st_size)
         except OSError as exc:
-            raise BatchError(f"Cannot read batch artifact: {relative}") from exc
+            raise BatchError(f"Cannot read {self.record_label} artifact: {relative}") from exc
 
     def read_receipt(
         self, relative: str | Path, *, kind: str, binding_sha256: str,
@@ -254,7 +258,7 @@ class JobStore:
             raise BatchError(f"Invalid receipt kind, binding or artifact set: {relative}") from exc
         for artifact in receipt.artifacts:
             if artifact.path == _relative_name(relative) or self._artifact(artifact.path) != artifact:
-                raise BatchError(f"Batch artifact does not match its receipt: {artifact.path}")
+                raise BatchError(f"{self.record_label.capitalize()} artifact does not match its receipt: {artifact.path}")
         return receipt
 
 
@@ -267,14 +271,14 @@ class JobWriter(JobStore):
 
     def _require_lock(self) -> None:
         if self._owner != get_ident():
-            raise BatchError("Batch mutation requires the active job writer")
+            raise BatchError(f"{self.record_label.capitalize()} mutation requires the active {self.writer_label} writer")
 
     def write_record(self, relative: str | Path, value: object) -> None:
         """Atomically update a mutable, checksummed record."""
         self._require_lock()
         payload = jsonable(value)
         if not isinstance(payload, dict):
-            raise BatchError("Batch records need object payloads")
+            raise BatchError(f"{self.record_label.capitalize()} records need object payloads")
         path = self.path(relative)
         atomic_json(path, {"schema_version": RECORD_VERSION, "sha256": content_hash(payload), "payload": payload})
         _sync_directory(path.parent)
@@ -286,7 +290,7 @@ class JobWriter(JobStore):
         if previous is None:
             self.write_record(relative, value)
         elif content_hash(previous) != content_hash(value):
-            raise BatchError(f"Frozen batch record already differs: {relative}")
+            raise BatchError(f"Frozen {self.record_label} record already differs: {relative}")
 
     def initialize(self) -> JobState:
         self._require_lock()
@@ -330,7 +334,7 @@ class JobWriter(JobStore):
         self._require_lock()
         attempt = self.read_attempt(attempt_id)
         if status not in ATTEMPT_OUTCOMES or attempt.status != "running":
-            raise BatchError("Invalid batch attempt transition")
+            raise BatchError(f"Invalid {self.record_label} attempt transition")
         finished = replace(attempt, status=status, ended_at=_now(), error=error)
         self.write_record(f"attempts/{attempt_id}.json", finished)
         return finished

@@ -13,7 +13,9 @@ from marketsrecon.batch_plan import BatchError, ModelSettings, engine_hashes
 from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.summary_dispatch import SummaryAuthorization, read_summary_authorization
 from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan, proposed_call_limit
-from marketsrecon.summary_store import SummaryStore, summary_run_guard, verify_batch_binding, verify_source_run
+from marketsrecon.summary_store import (
+    SummaryStore, SummaryWriter, summary_run_guard, verify_batch_binding, verify_source_run,
+)
 from tests.summary_support import SyntheticSource, complete_batch
 
 
@@ -174,9 +176,37 @@ def test_status_before_any_stage_is_pending_and_offline(completed):
 
 
 def test_unknown_summary_reports_missing_records(completed):
-    with pytest.raises(BatchError, match="Missing batch record"):
+    with pytest.raises(BatchError, match="No summary plan exists for summary ID absent; run summary plan first"):
         batch.summary_status(completed.job_dir, "absent")
 
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError], ids=["interrupt", "os-error"])
+def test_replanning_completes_a_creation_stopped_before_the_summary_state(completed, monkeypatch, error):
+    original = SummaryWriter.seal_record
+
+    def stop_at_state(self, relative, value):
+        if str(relative) == "summary.json":
+            raise error("synthetic stop before the summary state")
+        return original(self, relative, value)
+
+    monkeypatch.setattr(SummaryWriter, "seal_record", stop_at_state)
+    with pytest.raises(error):
+        batch.plan_summary(completed.job_dir, "first")
+    monkeypatch.setattr(SummaryWriter, "seal_record", original)
+    root = completed.job_dir / "summaries/first"
+    assert (root / "plan.json").is_file() and not (root / "summary.json").exists()
+
+    missing = "No summary plan exists for summary ID first; run summary plan first"
+    with pytest.raises(BatchError, match=missing):
+        batch.summary_status(completed.job_dir, "first")
+    with pytest.raises(BatchError, match="different content"):
+        batch.plan_summary(completed.job_dir, "first", stages=("digests",))
+    assert not (root / "summary.json").exists()
+
+    plan = batch.plan_summary(completed.job_dir, "first")
+    progress = batch.summary_status(completed.job_dir, "first")
+    assert progress.plan == plan and progress.state.status == "queued"
 
 def _results_edit(job_dir, *, keep_content_hash):
     path = job_dir / "reconciled/results.json"
@@ -267,9 +297,9 @@ def test_summary_run_refuses_while_the_batch_writer_is_held(completed):
     summary_state = (completed.job_dir / "summaries/first/summary.json").read_bytes()
     with JobStore(completed.job_dir).writer():
         for operation in (batch.start_summary, batch.resume_summary):
-            with pytest.raises(JobBusy, match="Batch job is running"):
+            with pytest.raises(JobBusy, match="Batch job is busy"):
                 operation(completed.job_dir, "first", approval)
-        with pytest.raises(JobBusy, match="Batch job is running"):
+        with pytest.raises(JobBusy, match="Batch job is busy"):
             with summary_run_guard(completed.job_dir):
                 pass
     assert (completed.job_dir / "summaries/first/summary.json").read_bytes() == summary_state

@@ -176,8 +176,8 @@ def _stage_statuses(plan: SummaryPlan, items: tuple[SummaryItemStatus, ...]) -> 
 
 def _verify_stages(store: JobStore, plan: SummaryPlan, batch: VerifiedBatch, *, active: bool) -> _Verified:
     digests = verify_digests(store, plan, batch, active=active)
-    pages = verify_firm_pages(store, plan, batch, digests, active=active) if "firm_pages" in plan.stages else {}
-    binder = verify_binder(store, plan, batch, pages) if "binder" in plan.stages else None
+    pages = verify_firm_pages(store, plan, digests, active=active) if "firm_pages" in plan.stages else {}
+    binder = verify_binder(store, plan, pages) if "binder" in plan.stages else None
     return _Verified(digests, pages, binder)
 
 
@@ -222,7 +222,12 @@ def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
 
 
 def summary_status(job_dir: str | Path, summary_id: str) -> SummaryStatus:
-    """Inspect verified summary progress and call accounting offline, without dispatching."""
+    """Inspect verified summary progress and call accounting offline, without dispatching.
+
+    While another process holds the summary writer, status reads a snapshot
+    without recovering anything. A run whose process crashed while it still
+    held the writer reports as running until a writer can inspect it.
+    """
     store = SummaryStore(job_dir, summary_id)
     store.read_state()
     try:
@@ -233,6 +238,11 @@ def summary_status(job_dir: str | Path, summary_id: str) -> SummaryStatus:
 
 
 def _recover_attempts(writer: SummaryWriter, sealed: set[str]) -> None:
+    """Finish attempts a stopped run left running.
+
+    A digest, firm page or binder attempt whose receipt verified (it stopped
+    during or after sealing) is completed; any other is interrupted.
+    """
     for attempt in writer.attempts():
         if attempt.status == "running":
             if attempt.attempt_id in sealed:
@@ -258,7 +268,6 @@ def _process(
         if not restarting and state.status != "queued":
             raise BatchError("Summary run already started. Use resume to continue it.")
         plan.verify()
-        _check_implementation(plan)
         batch = verify_batch_binding(store.job_root, plan)
         dispatch = SummaryDispatch.for_summary(writer, plan, authorization)
         verified = _verify_stages(writer, plan, batch, active=False)

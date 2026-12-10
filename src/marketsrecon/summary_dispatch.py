@@ -205,6 +205,12 @@ def read_summary_calls(store: SummaryStore, *, recover_outcomes: bool = True) ->
     if len(paths) < high:
         raise DispatchError("A previous summary call reservation is missing")
     if len(paths) > high + 1:
+        # A writer in another process can reserve more calls between reading
+        # the high-water mark and listing the calls, so bound the listing by
+        # the mark read after it. With the writer held, the mark cannot move
+        # and this check stays strict.
+        high = max(high, _watermark(store) or 0)
+    if len(paths) > high + 1:
         raise DispatchError("Summary call ledger holds reservations above its high-water mark")
     if [path.name for path in paths] != [Path(_call_path(sequence)).name for sequence in range(1, len(paths) + 1)]:
         raise DispatchError("Summary call reservations are not contiguous")
@@ -238,9 +244,11 @@ def verify_attempt_calls(
     `calls` defaults to `read_summary_calls(store)`; pass an already verified
     ledger to avoid reading it again. Returns the attempt's reservations in
     sequence order after checking that each one has a finished outcome equal
-    to its saved model record, and that the `attempt-*.json` model records
-    under the attempt directory are exactly the ones its reservations name,
-    so no unreserved call contributed. The attempt must be a planned digest
+    to its saved model record, and that the model records in the attempt's
+    `model-records/` directory (every JSON file but `index.json`) are exactly
+    the ones its reservations name, so no unreserved call contributed. Other
+    files in the attempt directory, such as a digest whose source ID starts
+    with `attempt-`, are not model records. The attempt must be a planned digest
     or firm page attempt for this summary plan.
     """
     plan = store.read_plan()
@@ -254,9 +262,9 @@ def verify_attempt_calls(
             raise DispatchError(f"Summary call reservation {call.sequence} has no recorded outcome")
         if verify_call_record(store, call) is None:
             raise DispatchError(f"Missing model record for summary call reservation {call.sequence}")
-    directory = store.path(root)
+    directory = store.path(root / "model-records")
     saved = {
-        path.relative_to(store.root).as_posix() for path in directory.rglob("attempt-*.json") if path.is_file()
+        path.relative_to(store.root).as_posix() for path in directory.glob("*.json") if path.name != "index.json"
     } if directory.is_dir() else set()
     if saved != {call.expected_record_path for call in selected}:
         raise DispatchError(f"Saved model records differ from the reservations of attempt {attempt.attempt_id}")

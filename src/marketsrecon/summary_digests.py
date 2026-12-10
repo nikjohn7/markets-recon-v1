@@ -213,20 +213,30 @@ def _digest_one(
             run_dir, batch.results_path, writer.path(root / "output"), only={source_id},
             engine=settings.engine, model=settings.model, effort=settings.effort, runner=runner, context=context,
         )
+        # The engine resolves the work folder again during the call; a folder or
+        # unit that changed meanwhile fails the attempt instead of being trusted.
+        try:
+            if verify_source_run(batch, plan, source_id) != run_dir:
+                raise BatchError("unit run directory changed")
+        except BatchError as exc:
+            raise BatchError(f"Unit work folder or checkpoint changed during the digest call for source "
+                             f"{source_id}: {exc}") from exc
         calls = dispatch.item_calls(attempt, after_sequence=previous_calls)
         digest = _validate_attempt(writer, plan, batch, source, attempt, calls)
         if [Path(path).absolute() for path in written] != [writer.path(digest)]:
             raise BatchError(f"Digest engine wrote an unexpected digest set for source: {source_id}")
-        seal_item_receipt(
-            writer, plan, digest_receipt_path(source_id), stage=DIGEST_STAGE, attempt=attempt, root=root,
-            item=_item(source),
-        )
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
         raise
     except Exception as exc:
         writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
         raise
+    # Sealed outside the handlers: a stop during or after sealing leaves the
+    # attempt running, and the next run's recovery completes a sealed attempt.
+    seal_item_receipt(
+        writer, plan, digest_receipt_path(source_id), stage=DIGEST_STAGE, attempt=attempt, root=root,
+        item=_item(source),
+    )
     writer.finish_attempt(attempt.attempt_id, "completed")
 
 

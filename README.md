@@ -146,8 +146,9 @@ available for review while summaries are pending.
 
 A summary plan can be created once the batch status is `completed` or
 `partially_failed` and `state.outputs_ready` is `true`. Choose a summary ID of
-lowercase letters, digits, and hyphens, such as `client-binder`. A batch can
-have several summary plans, each with its own ID and records.
+up to 63 lowercase letters, digits, and hyphens that starts with a letter or
+digit, such as `client-binder`. A batch can have several summary plans, each
+with its own ID and records.
 
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli summary plan --summary client-binder --job-dir "$JOB_DIR/batch"
@@ -168,8 +169,11 @@ installed engine's defaults, the binder title and formatting option, the code
 and prompt hashes, and a proposed cumulative call limit. The proposed limit
 covers every digest and firm page running in full twice, with repairs.
 Sources that failed without a document in the results are not summarized.
-Repeating the command with the same options returns the same plan. Different
-options for an existing summary ID are refused; use a new summary ID.
+Repeating the command with the same options returns the same plan, and also
+completes a plan whose creation was interrupted. Different options for an
+existing summary ID are refused; use a new summary ID. Start, status, and
+resume for a summary ID without a plan fail with `No summary plan exists for
+summary ID <id>; run summary plan first`.
 
 ### Authorize, run, and resume
 
@@ -233,8 +237,10 @@ Summary records and outputs live under
 page Markdown files, and the Word binder.
 
 A summary run and batch processing cannot run at the same time. Batch start
-and resume refuse while a summary run for the batch is running, and summary
-plan, start, and resume refuse while the batch is running.
+and resume refuse while a summary run for the batch is running. Summary plan,
+start, and resume refuse while the batch job is busy, which includes batch
+processing and the brief holds taken by batch status and summary planning;
+retry when it is free.
 
 If the batch's authoritative results change after the summary plan is
 frozen, the summary plan is stale. Status still succeeds, reports the reason
@@ -245,8 +251,8 @@ results again verify against its publication receipts.
 
 Status and resume also verify every published summary receipt and its
 artifacts. If a digest, firm page, or binder from a completed attempt, or its
-receipt, is changed or missing, both commands fail with an explicit error
-naming the item, and resume makes no model call.
+receipt, is changed or missing, both commands fail with an explicit summary
+error naming the item or record, and resume makes no model call.
 
 ## Export from saved results
 

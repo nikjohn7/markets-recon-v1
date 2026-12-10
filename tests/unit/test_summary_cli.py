@@ -174,8 +174,11 @@ def test_summary_status_before_start_is_queued_and_unready(operator, capsys):
 
 
 def test_summary_status_requires_a_summary_plan(operator, capsys):
-    _, job = operator
-    _invoke(capsys, "summary", "status", "--job-dir", job, "--summary", SUMMARY, code=1, error="Summary error:")
+    completed, job = operator
+    missing = f"Summary error: No summary plan exists for summary ID {SUMMARY}; run summary plan first"
+    for command in ("status", "start", "resume"):
+        _invoke(capsys, "summary", command, "--job-dir", job, "--summary", SUMMARY, code=1, error=missing)
+    assert not (completed.job_dir / "summaries" / SUMMARY).exists()
 
 
 def test_summary_start_and_resume_require_a_matching_authorization(operator, capsys):
@@ -360,7 +363,7 @@ def test_batch_and_summary_commands_refuse_to_run_together(rich_operator, capsys
     with JobStore(completed.job_dir).writer():
         for command in ("start", "resume"):
             _run(capsys, _no_calls, *_summary_args(command, job, "cli-busy-later", later),
-                 code=1, error="Summary error: Batch job is running")
+                 code=1, error="Summary error: Batch job is busy (processing, status, or summary planning)")
         _run(capsys, _no_calls, "summary", "plan", "--summary", "cli-busy-third", "--job-dir", job,
              code=1, error="Summary error: Cannot plan the summary while the batch or summary run is active")
     status = _invoke(capsys, *_summary_args("status", job, "cli-busy-later"))
@@ -417,10 +420,16 @@ def test_summary_status_reports_stale_results_and_fails_on_changed_summary_recor
     status = _invoke(capsys, *_summary_args("status", job, "cli-pages"))
     page = Path(status["outputs"]["firm_pages"][0])
     page.write_text(page.read_text(encoding="utf-8") + "\nAn added invented sentence.\n", encoding="utf-8")
-    _invoke(capsys, *_summary_args("status", job, "cli-pages"),
-            code=1, error="does not match its receipt: work/firm-pages/")
+    changed = "Summary error: Summary artifact does not match its receipt: work/firm-pages/"
+    _invoke(capsys, *_summary_args("status", job, "cli-pages"), code=1, error=changed)
     _run(capsys, _no_calls, *_summary_args("resume", job, "cli-pages", summaries["cli-pages"]),
-         code=1, error="does not match its receipt: work/firm-pages/")
+         code=1, error=changed)
+
+    # A changed summary record fails with a summary error naming the record.
+    receipt = next((completed.job_dir / "summaries" / "cli-pages" / "checkpoints" / "digests").glob("*.json"))
+    receipt.write_text(receipt.read_text(encoding="utf-8").replace('"digest"', '"firm_page"', 1), encoding="utf-8")
+    _invoke(capsys, *_summary_args("status", job, "cli-pages"), code=1,
+            error="Summary error: Summary record checksum or format is invalid: checkpoints/digests/")
 
     # Changed authoritative results make the summary plan stale: status reports it, resume fails.
     path = completed.job_dir / "reconciled" / "results.json"

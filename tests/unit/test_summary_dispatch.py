@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from marketsrecon import batch, llm, summarize
+from marketsrecon import batch, llm, summarize, summary_dispatch
 from marketsrecon.batch_dispatch import DispatchError, read_calls
 from marketsrecon.batch_plan import BatchError, ModelSettings
 from marketsrecon.batch_store import JobStore
@@ -440,6 +440,26 @@ def test_tampered_ledger_fails_verification(ledger, case):
     with pytest.raises(BatchError):
         read_summary_calls(store)
 
+
+
+def test_a_reader_tolerates_reservations_made_after_it_read_the_high_water_mark(ledger, monkeypatch):
+    store, _ = ledger
+    read = summary_dispatch._watermark
+    reads = []
+
+    def stale_first(target):
+        # The first read sees the mark before another writer reserved both calls.
+        reads.append(target)
+        return 0 if len(reads) == 1 else read(target)
+
+    monkeypatch.setattr(summary_dispatch, "_watermark", stale_first)
+    assert [call.sequence for call in read_summary_calls(store)] == [1, 2]
+    assert len(reads) == 2
+    monkeypatch.setattr(summary_dispatch, "_watermark", read)
+    # A mark that stays below the listed calls still fails.
+    _rewrite(store.path("call-watermark.json"), lambda payload: {"reserved": 0})
+    with pytest.raises(DispatchError, match="above its high-water mark"):
+        read_summary_calls(store)
 
 def test_attempt_records_must_equal_its_reservations(ledger):
     store, attempts = ledger
