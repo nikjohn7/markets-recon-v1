@@ -8,8 +8,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
-from marketsrecon import provenance, run, sharedevidence
-from marketsrecon.batch_plan import BatchError, BatchPlan, ModelSettings
+from marketsrecon import provenance, reconcile, run, sharedevidence
+from marketsrecon.batch_plan import RECONCILE_STAGE, BatchError, BatchPlan, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter
 from marketsrecon.recording import SCHEMA_VERSION, AttemptCompletion, RecordingContext, RecordingError, content_hash, jsonable
 from marketsrecon.resources import PACKAGE_ROOT
@@ -21,6 +21,10 @@ _OUTCOMES = frozenset({
     "success", "parse_error", "parser_error", "engine_error", "runner_error", "timeout", "recording_error",
     "interrupted", "rate_limited",
 })
+# Reconciliation dispatches only its near-leaf judgments; every other model
+# stage belongs to a source processing unit.
+NEARLEAF_STAGE = "reconcile_nearleaf"
+_BATCH_ATTEMPT_STAGES = frozenset({"unit", RECONCILE_STAGE})
 
 
 class DispatchError(BatchError, RecordingError):
@@ -259,8 +263,9 @@ def read_calls(store: JobStore, *, recover_outcomes: bool = True) -> tuple[CallR
         if call.attempt_id not in attempts:
             attempts[call.attempt_id] = store.read_attempt(call.attempt_id)
         attempt = attempts[call.attempt_id]
-        parent_stage = "grouping" if call.scope == "grouping" else "unit"
-        if attempt.stage != parent_stage or attempt.binding_sha256 != call.binding_sha256:
+        parent_stages = {"grouping"} if call.scope == "grouping" else _BATCH_ATTEMPT_STAGES
+        if (attempt.stage not in parent_stages or attempt.binding_sha256 != call.binding_sha256
+                or (call.scope == "batch" and (attempt.stage == RECONCILE_STAGE) != (call.stage == NEARLEAF_STAGE))):
             raise DispatchError("Call reservation does not match its batch attempt")
         if call.authorization_sha256 not in approvals:
             if call.scope == "grouping":
@@ -308,6 +313,7 @@ class BatchDispatch:
             "arbiter": {f"prompts/{run.ARBITER_PROMPT.name}"},
             "visual_verifier": {f"prompts/{run.QUOTE_VISUAL_PROMPT.name}"},
             "shared_evidence": {f"prompts/{sharedevidence.SELECT_EVIDENCE_PROMPT.name}"},
+            NEARLEAF_STAGE: {f"prompts/{reconcile.RECONCILE_NEARLEAF_PROMPT.name}"},
         }
         if plan is not None and Path(plan.settings.analyze_prompt).name in run._QUALIFIER_ANALYZE_PROMPT_NAMES:
             self.prompts["visual_verifier"].add(f"prompts/{run.QUALIFIER_VISUAL_PROMPT.name}")
@@ -337,6 +343,8 @@ class BatchDispatch:
         }
         if plan.settings.evidence_gate:
             settings["shared_evidence"] = plan.settings.evidence
+        if plan.settings.reconcile_calls_model and RECONCILE_STAGE in plan.outputs:
+            settings[NEARLEAF_STAGE] = plan.settings.reconcile
         dispatch = cls(writer, authorization, settings, plan=plan)
         writer.write_record(_BATCH_AUTHORIZATION, authorization)
         return dispatch
@@ -363,7 +371,7 @@ class BatchDispatch:
             self.writer.write_record(_WATERMARK, {"reserved": self.used})
 
     def unit_calls(self, attempt: AttemptRecord, *, after_sequence: int) -> tuple[CallRecord, ...]:
-        """Read this unit's new reservations without scanning earlier units again."""
+        """Read this attempt's new reservations without scanning earlier attempts again."""
         calls = tuple(
             _read_call(self.writer, self.writer.path(_call_path(sequence)), sequence)
             for sequence in range(after_sequence + 1, self.used + 1)
@@ -371,15 +379,20 @@ class BatchDispatch:
         if any(call.attempt_id != attempt.attempt_id or call.scope != self.scope
                or call.binding_sha256 != self.binding or call.authorization_sha256 != self.approval_sha256
                for call in calls):
-            raise DispatchError("New call reservation does not match its unit attempt")
+            raise DispatchError("New call reservation does not match its batch attempt")
         return calls
 
     def _verify_attempt(self, attempt: AttemptRecord) -> None:
-        stage = "unit" if self.plan is not None else "grouping"
-        if (attempt.status != "running" or attempt.binding_sha256 != self.binding or attempt.stage != stage
+        stages = _BATCH_ATTEMPT_STAGES if self.plan is not None else {"grouping"}
+        if (attempt.status != "running" or attempt.binding_sha256 != self.binding or attempt.stage not in stages
                 or self.writer.read_attempt(attempt.attempt_id) != attempt):
             raise DispatchError("Dispatch requires a running attempt for the approved job operation")
-        if self.plan is not None and not any(unit.unit_id == attempt.unit_id for unit in self.plan.units):
+        if self.plan is None:
+            return
+        if attempt.stage == RECONCILE_STAGE:
+            if attempt.unit_id is not None or RECONCILE_STAGE not in self.plan.outputs:
+                raise DispatchError("Reconciliation dispatch requires the plan's reconciliation attempt")
+        elif not any(unit.unit_id == attempt.unit_id for unit in self.plan.units):
             raise DispatchError("Dispatch attempt unit is absent from the frozen plan")
 
     def bind(
@@ -401,6 +414,8 @@ class BatchDispatch:
                 if call_context.record_dir.absolute() != self.writer.path(record_dir):
                     raise DispatchError("Model recording directory changed after binding")
                 self._verify_model(raw)
+                if self.plan is not None and (attempt.stage == RECONCILE_STAGE) != (raw["stage"] == NEARLEAF_STAGE):
+                    raise DispatchError("Only the near-leaf step dispatches from reconciliation")
                 if verify_request is not None:
                     verify_request(raw)
                 call = self._reserve(attempt, record_dir, raw)

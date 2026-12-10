@@ -70,7 +70,8 @@ def test_rich_batch_accounts_for_conflict_companions_no_call_and_failed_sources(
     assert [unit.source_ids for unit in rich.plan.units if unit.group_id] == [RICH_COMPANION_IDS]
     assert len(rich.plan.units) == len(RICH_SOURCES) - 1
     assert rich.runner.companion_reads == [RICH_COMPANION_IDS[1]]
-    assert Counter(kind for kind, _ in rich.runner.calls) == {"analyze": 5, "check": 4}
+    # Delta's large- and small-cap calls form the one near-leaf cluster reconciliation judges.
+    assert Counter(kind for kind, _ in rich.runner.calls) == {"analyze": 5, "check": 4, "near_leaf": 1}
 
     data = rc.load_results((rich.job_dir / "reconciled/results.json").read_text(encoding="utf-8"))
     assert [document.source_id for document in data.documents] == list(RICH_INCLUDED_IDS)

@@ -129,6 +129,16 @@ class ExtractionRunner:
 
     def __call__(self, command, prompt):
         inputs = json.loads(prompt.rsplit("## Machine-readable inputs\n", 1)[1])
+        if "clusters" in inputs:
+            # Batch reconciliation's near-leaf judgment keeps every row a distinct call.
+            self.calls.append(("near_leaf", ""))
+            payload = {"clusters": [{
+                "cluster_id": cluster["cluster_id"],
+                "groups": [{"member_row_ids": [row["row_id"]], "relationship": "distinct",
+                            "canonical_leaf": None, "primary_row_id": None,
+                            "reason": "The notes state separate allocations."} for row in cluster["rows"]],
+            } for cluster in inputs["clusters"]]}
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(payload), stderr="")
         source = self.sources[inputs["source_id"]]
         assert not source.invalid, f"undecodable source reached the model: {source.source_id}"
         if "chunk_id" in inputs:

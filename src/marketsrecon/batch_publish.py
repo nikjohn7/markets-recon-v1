@@ -8,10 +8,12 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from marketsrecon import export, reconcile, result_projection, results
-from marketsrecon.batch_plan import BatchError, BatchPlan
+from marketsrecon.batch_dispatch import NEARLEAF_STAGE, BatchDispatch, CallRecord, read_calls
+from marketsrecon.batch_plan import RECONCILE_STAGE, BatchError, BatchPlan
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter, Receipt, _sync_directory
-from marketsrecon.batch_units import UnitCheckpoint
+from marketsrecon.batch_units import UnitCheckpoint, verify_recordings
 from marketsrecon.csvio import clean_cell, read_csv
+from marketsrecon.llm import Runner
 from marketsrecon.recording import RecordingContext
 
 
@@ -20,6 +22,8 @@ _RECONCILE_FILES = (
     "results.json", "output.csv", "reconcile-audit.csv", "reconcile-summary.md",
     "reconcile-failures-client.csv", "all-failures.csv", "failures.csv", "pagecheck-audit.csv",
 )
+# The near-leaf pass adds its row audit and the cross-firm coverage advisory.
+_NEARLEAF_FILES = ("reconcile-nearleaf-audit.csv", "taxonomy-coverage-review.csv")
 _PREPARED = "publication.json"
 
 
@@ -42,7 +46,7 @@ def _attempt_directory(attempt: AttemptRecord) -> Path:
 
 def _files(plan: BatchPlan, stage: str) -> tuple[str, ...]:
     if stage == "reconcile":
-        return _RECONCILE_FILES
+        return (*_RECONCILE_FILES, *(_NEARLEAF_FILES if plan.settings.reconcile_near_leaf else ()))
     return (
         f"{plan.export_stem}.csv", f"{plan.export_stem}.xlsx", "failures-client.csv",
         "failures-client.xlsx", "export-report.md",
@@ -106,10 +110,46 @@ def _authoritative(store: JobStore, directory: Path = _DIRECTORIES["reconcile"])
         raise BatchError("Cannot validate published authoritative results") from exc
 
 
+def _unit_output_hashes(store: JobStore, units: dict[str, UnitCheckpoint]) -> dict[str, str]:
+    """The sealed hash of each verified unit's output CSV, keyed as model records name inputs."""
+    hashes = {}
+    for checkpoint in units.values():
+        relative = checkpoint.output_csv.relative_to(store.root).as_posix()
+        digests = [item.sha256 for item in checkpoint.receipt.artifacts if item.path == relative]
+        if len(digests) != 1:
+            raise BatchError(f"Unit receipt does not seal its output CSV: {checkpoint.unit.unit_id}")
+        hashes[str(checkpoint.output_csv)] = digests[0]
+    return hashes
+
+
+def _verify_reconcile_recordings(
+    store: JobStore, attempt: AttemptRecord, calls: tuple[CallRecord, ...] | list[CallRecord],
+    units: dict[str, UnitCheckpoint], *, sealed: bool,
+) -> None:
+    """Check a reconciliation attempt's near-leaf records against its reservations.
+
+    Its model inputs are the unit output CSVs, so each recorded input hash must
+    equal the hash sealed in the verified unit receipts.
+    """
+    expected = _unit_output_hashes(store, units)
+
+    def check(record: dict) -> None:
+        if record["stage"] != NEARLEAF_STAGE or record["source_id"] is not None or record["chunk_id"] is not None:
+            raise ValueError("reconciliation records only near-leaf judgments")
+        if record["input_file_hashes"] != expected:
+            raise BatchError(f"Recorded reconciliation inputs differ from the verified unit outputs: {attempt.attempt_id}")
+
+    verify_recordings(
+        store, _attempt_directory(attempt), calls, sealed=sealed,
+        label=f"reconciliation attempt: {attempt.attempt_id}", check=check,
+    )
+
+
 def verify_publications(
     store: JobStore, plan: BatchPlan, units: dict[str, UnitCheckpoint],
+    calls: tuple[CallRecord, ...] | None = None,
 ) -> PublicationStatus:
-    """Check every public receipt and identify an interrupted promotion."""
+    """Check every public receipt and reconciliation record, and identify an interrupted promotion."""
     attempts = {stage: [] for stage in _DIRECTORIES}
     for attempt in store.attempts():
         if attempt.stage not in attempts:
@@ -159,6 +199,22 @@ def verify_publications(
                     prepared = details["attempt_id"]
         if finished:
             raise BatchError(f"Missing receipt for completed {stage} publication")
+
+    if calls is None:
+        calls = read_calls(store, recover_outcomes=False)
+    reserved = {}
+    for call in calls:
+        if call.scope == "batch":
+            reserved.setdefault(call.attempt_id, []).append(call)
+    sealed = {attempt_id for _, attempt_id in completed} | ({prepared} if prepared is not None else set())
+    for attempt in attempts[RECONCILE_STAGE]:
+        if attempt.status == "running" and not isinstance(store, JobWriter):
+            # An active writer may still be saving this attempt's records.
+            continue
+        if attempt.attempt_id in sealed or attempt.attempt_id in reserved:
+            _verify_reconcile_recordings(
+                store, attempt, reserved.get(attempt.attempt_id, ()), units, sealed=attempt.attempt_id in sealed,
+            )
     return PublicationStatus(
         tuple(stage for stage, _ in completed), review, any(unit.failed_source_ids for unit in units.values()),
         tuple(attempt for _, attempt in completed), prepared,
@@ -166,12 +222,25 @@ def verify_publications(
 
 
 def _write_reconciliation(
-    store: JobStore, plan: BatchPlan, units: dict[str, UnitCheckpoint], directory: Path, attempt: AttemptRecord,
+    store: JobWriter, plan: BatchPlan, units: dict[str, UnitCheckpoint], directory: Path, attempt: AttemptRecord,
+    dispatch: BatchDispatch, runner: Runner | None,
 ) -> None:
     paths = [units[unit.unit_id].output_csv for unit in plan.units]
-    context = RecordingContext(plan.job_id, store.path(_attempt_directory(attempt) / "model-records"), "reconcile")
+    # Each near-leaf call is reserved against the batch authorization and its
+    # cumulative call limit before it starts. Its records stay in this attempt.
+    context = dispatch.bind(attempt, RecordingContext(
+        attempt.attempt_id, store.path(_attempt_directory(attempt) / "model-records"), RECONCILE_STAGE,
+    ))
     source_order = tuple(source.source_id for source in plan.manifest.sources)
-    result = reconcile.run_reconcile(paths, use_llm=False, context=context, source_order=source_order)
+    settings = plan.settings
+    previous_calls = dispatch.used
+    result = reconcile.run_reconcile(
+        paths, engine=settings.reconcile.engine, model=settings.reconcile.model, effort=settings.reconcile.effort,
+        runner=runner, context=context, use_llm=settings.reconcile_use_model, near_leaf=settings.reconcile_near_leaf,
+        qualifier_experiment=settings.reconcile_qualifier_mode, source_order=source_order,
+    )
+    calls = dispatch.unit_calls(attempt, after_sequence=previous_calls)
+    _verify_reconcile_recordings(store, attempt, calls, units, sealed=True)
     reconcile.write_outputs(result, store.path(directory), paths, include_client_export=False)
     data = _authoritative(store, directory)
     document_ids = {document.source_id for document in data.documents}
@@ -214,12 +283,13 @@ def _write_exports(store: JobStore, plan: BatchPlan, directory: Path) -> None:
 
 def _prepare(
     writer: JobWriter, plan: BatchPlan, stage: str, units: dict[str, UnitCheckpoint], inputs: list[list[str]],
+    dispatch: BatchDispatch, runner: Runner | None,
 ) -> AttemptRecord:
     attempt = writer.begin_attempt(stage, plan.sha256)
     directory = _attempt_directory(attempt) / "output"
     try:
         if stage == "reconcile":
-            _write_reconciliation(writer, plan, units, directory, attempt)
+            _write_reconciliation(writer, plan, units, directory, attempt, dispatch, runner)
         else:
             _write_exports(writer, plan, directory)
         fingerprints = _fingerprints(writer, plan, stage, directory)
@@ -244,9 +314,14 @@ def _prepare(
 
 
 def publish(
-    writer: JobWriter, plan: BatchPlan, units: dict[str, UnitCheckpoint], previous: PublicationStatus,
+    writer: JobWriter, plan: BatchPlan, units: dict[str, UnitCheckpoint], previous: PublicationStatus, *,
+    dispatch: BatchDispatch, runner: Runner | None,
 ) -> PublicationStatus:
-    """Publish each selected stage once its prerequisites and artifacts verify."""
+    """Publish each selected stage once its prerequisites and artifacts verify.
+
+    Reconciliation dispatches its near-leaf calls through the batch's
+    ``dispatch``. A prepared publication is promoted without new calls.
+    """
     _unit_inputs(plan, units)
     for stage in plan.outputs:
         if stage in previous.completed_outputs:
@@ -257,7 +332,7 @@ def publish(
         ) if stage == "export" else None
         inputs = _inputs(plan, stage, units, upstream)
         if previous.prepared_attempt_id is None:
-            attempt = _prepare(writer, plan, stage, units, inputs)
+            attempt = _prepare(writer, plan, stage, units, inputs, dispatch, runner)
         else:
             attempt = writer.read_attempt(previous.prepared_attempt_id)
             if attempt.stage != stage:
