@@ -71,7 +71,7 @@ def test_plan_binds_batch_records_and_freezes_defaults(completed, monkeypatch):
     assert plan.settings.firm_page == ModelSettings(
         summarize.FIRMPAGE_ENGINE, summarize.FIRMPAGE_MODEL, summarize.FIRMPAGE_EFFORT,
     )
-    assert (plan.settings.binder_title, plan.settings.format_markdown) == (None, False)
+    assert (plan.settings.binder_title, plan.settings.format_markdown) == (None, True)
     assert plan.implementation == engine_hashes()
     assert plan.proposed_call_limit == 2 * 3 * (3 + 2) == proposed_call_limit(3, 2)
     assert completed.runner.calls == extraction_calls
@@ -104,6 +104,19 @@ def test_each_stage_selection(completed, stages, firm_count):
     assert plan.proposed_call_limit == 2 * 3 * (3 + firm_count)
     progress = batch.summary_status(completed.job_dir, "selected")
     assert [stage.stage for stage in progress.stages] == list(stages)
+
+
+@pytest.mark.parametrize(
+    ("stages", "options", "formatted"),
+    [(SUMMARY_STAGES, {}, True), (SUMMARY_STAGES, {"format_markdown": False}, False),
+     (("digests", "firm_pages"), {}, False), (("digests",), {}, False),
+     (("digests", "firm_pages"), {"format_markdown": False}, False)],
+)
+def test_binder_formatting_defaults_on_with_the_binder_stage(completed, stages, options, formatted):
+    plan = batch.plan_summary(completed.job_dir, "formatting", stages=stages, **options)
+    assert plan.settings.format_markdown is formatted
+    stored = json.loads((completed.job_dir / "summaries/formatting/plan.json").read_text(encoding="utf-8"))
+    assert stored["payload"]["settings"]["format_markdown"] is formatted
 
 
 @pytest.mark.parametrize(

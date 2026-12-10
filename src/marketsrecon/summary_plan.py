@@ -318,13 +318,15 @@ def expected_firms(data: rc.ResultsFile) -> tuple[ExpectedFirm, ...]:
 def build_summary_plan(
     summary_id: str, batch_plan: BatchPlan, unit_receipts: Mapping[str, str], data: rc.ResultsFile, *,
     reconcile_receipt_sha256: str, results_sha256: str, stages: Iterable[str] = SUMMARY_STAGES,
-    title: str | None = None, format_markdown: bool = False,
+    title: str | None = None, format_markdown: bool | None = None,
     digest: ModelSettings | None = None, firm_page: ModelSettings | None = None,
 ) -> SummaryPlan:
     """Freeze a verified summary plan from a completed batch's verified records.
 
     Omitted digest and firm-page settings resolve from the engine's defaults
-    at this call. Supplied settings must already be fully resolved.
+    at this call. Supplied settings must already be fully resolved. Omitted
+    Markdown formatting is on exactly when the binder stage is selected; the
+    plan freezes the resolved value.
     """
     summary_id = validate_summary_id(summary_id)
     selected = validate_stages(stages)
@@ -333,7 +335,7 @@ def build_summary_plan(
     settings = SummarySettings(
         digest if digest is not None else default_digest_settings(),
         None if "firm_pages" not in selected else (firm_page if firm_page is not None else default_firm_page_settings()),
-        title, format_markdown,
+        title, ("binder" in selected) if format_markdown is None else format_markdown,
     )
     sources = included_sources(batch_plan, unit_receipts, data)
     if not sources:

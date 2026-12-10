@@ -311,3 +311,38 @@ def test_a_work_folder_removed_during_the_digest_call_fails_the_attempt(tmp_path
     assert attempt.status == "failed" and "changed during the digest call" in attempt.error
     assert not (done.job_dir / "summaries" / plan.summary_id / "checkpoints/digests" / f"{source_id}.json").exists()
     assert not progress.state.outputs_ready
+
+
+class _StructuredPageRunner(SummaryRunner):
+    """Answers firm pages with subheadings, nested bullets, and code spans."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        detail = "\n".join((
+            "### Outlook detail", "- Main illustrative point", "  - Nested point on `duration`", "",
+        ))
+        return page.replace("## Sources", detail + "\n## Sources", 1)
+
+
+@pytest.mark.parametrize(("options", "formatted"), [({}, True), ({"format_markdown": False}, False)])
+def test_the_binder_is_formatted_unless_the_plan_turns_formatting_off(completed, options, formatted):
+    from docx import Document
+
+    plan = _plan(completed, **options)
+    assert plan.settings.format_markdown is formatted
+    progress = batch.start_summary(
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=_StructuredPageRunner(),
+    )
+
+    [binder] = progress.outputs["binder"]
+    paragraphs = [(paragraph.style.name, paragraph.text) for paragraph in Document(str(binder)).paragraphs]
+    expected = (
+        [("Heading 3", "Outlook detail"), ("List Bullet", "Main illustrative point"),
+         ("List Bullet 2", "Nested point on duration")]
+        if formatted else
+        [("Normal", "### Outlook detail"), ("List Bullet", "Main illustrative point"),
+         ("Normal", "- Nested point on `duration`")]
+    )
+    for paragraph in expected:
+        assert paragraphs.count(paragraph) == len(RICH_FIRMS)

@@ -241,6 +241,85 @@ def test_firm_page_repair_requests_markdown(tmp_path):
     assert json.loads(inputs) == json.loads(repair_inputs)["original_inputs"]
 
 
+_ORACLE_HEADING = r"(#{3,6})[ \t]+(.+)"
+_ORACLE_BULLET = r"[-*+][ \t]+(.+)"
+_ORACLE_CODE = r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"
+
+# Synthetic firm pages that exercise every formatting rule and its edges.
+_TRICKY_PAGES = {
+    "alpha.md": "\n".join((
+        "# Alpha", "", "Framing with `inline code` and a lone ` backtick.", "",
+        "## Allocation", "### Credit", "- Top-level point with `code`", "  - Nested dash point",
+        "  * Nested star point", "  + Nested plus point", "+ Plus at the margin",
+        "#### Fourth `level` heading", "##### Fifth heading", "###### Sixth heading",
+        "  - Bullet right after a heading", "####### Seven marks stay plain", "  ## Two marks stay plain",
+        "###NoSpace stays plain", "### ", "  - Double ``tick `inner` span`` here",
+        "  - Unbalanced `` span", "  -NoSpace stays plain", "   ", "",
+        "## Sources", "- [Alpha note](https://example.test/alpha)", "- Untitled note", "",
+    )),
+    "beta.md": "\n".join((
+        "# Beta", "", "## Equities", "Prose line.", "  ### `Code` heading after indentation",
+        "  - `only code`", "  - ```triple``` span", "1. Numbered `step`", "", "## Sources",
+        "- [Beta note](https://example.test/beta)", "",
+    )),
+}
+
+
+def _oracle_format(document) -> None:
+    """The reviewed two-pass binder formatting, written independently of the engine."""
+    import re
+
+    for paragraph in document.paragraphs:
+        if paragraph.style.name == "Normal" and len(paragraph.runs) == 1:
+            match = re.fullmatch(_ORACLE_HEADING, paragraph.runs[0].text)
+            if match:
+                paragraph.style = document.styles[f"Heading {len(match.group(1))}"]
+                paragraph.runs[0].text = match.group(2)
+        for run in paragraph.runs:
+            run.text = re.sub(_ORACLE_CODE, lambda found: found.group(2), run.text)
+    for paragraph in document.paragraphs:
+        if paragraph.style.name == "Normal" and len(paragraph.runs) == 1:
+            match = re.fullmatch(_ORACLE_BULLET, paragraph.runs[0].text)
+            if match:
+                paragraph.style = document.styles["List Bullet 2"]
+                paragraph.runs[0].text = match.group(1)
+
+
+def _paragraphs(document) -> list[tuple[str, str, int]]:
+    return [(paragraph.style.name, paragraph.text, len(paragraph.runs)) for paragraph in document.paragraphs]
+
+
+@pytest.mark.parametrize("title", [None, "Synthetic binder"])
+def test_binder_formatting_matches_the_reviewed_two_pass_rendering(tmp_path, title):
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    for name, text in _TRICKY_PAGES.items():
+        (pages / name).write_text(text, encoding="utf-8")
+
+    plain = bind_pages(pages, tmp_path / "plain" / "binder.docx", title=title)
+    formatted = bind_pages(pages, tmp_path / "formatted" / "binder.docx", title=title, format_markdown=True)
+    oracle = Document(str(plain))
+    unformatted = _paragraphs(oracle)
+    _oracle_format(oracle)
+    expected = _paragraphs(oracle)
+
+    assert _paragraphs(Document(str(formatted))) == expected
+    assert expected != unformatted
+    styles = {style for style, _, _ in expected}
+    assert {"Heading 3", "Heading 4", "Heading 5", "Heading 6", "List Bullet 2"} <= styles
+    for kept in ("####### Seven marks stay plain", "## Two marks stay plain", "###NoSpace stays plain",
+                 "-NoSpace stays plain", "Framing with inline code and a lone ` backtick."):
+        assert ("Normal", kept, 1) in expected
+    assert ("Heading 4", "Fourth level heading", 1) in expected
+    assert ("Heading 3", "Code heading after indentation", 1) in expected
+    assert ("List Bullet 2", "Double tick `inner` span here", 1) in expected
+    assert ("List Bullet 2", "Unbalanced `` span", 1) in expected
+    assert ("List Bullet 2", "triple span", 1) in expected
+    assert ("List Bullet 2", "Bullet right after a heading", 1) in expected
+    assert ("List Bullet", "Top-level point with code", 1) in expected
+    assert ("List Number", "Numbered step", 1) in expected
+
+
 class BinderTests(unittest.TestCase):
     def _pages(self, tmp: Path) -> Path:
         pages = tmp / "pages"

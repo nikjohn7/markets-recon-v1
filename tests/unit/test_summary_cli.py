@@ -76,7 +76,7 @@ def test_summary_help_lists_each_command(capsys):
         assert command in usage
 
     expected = {
-        "plan": ("--job-dir", "--summary", "--through", "--title", "--format-markdown"),
+        "plan": ("--job-dir", "--summary", "--through", "--title", "--format-markdown", "--no-format-markdown"),
         "start": ("--job-dir", "--summary", "--authorization"),
         "status": ("--job-dir", "--summary"),
         "resume": ("--job-dir", "--summary", "--authorization"),
@@ -108,7 +108,8 @@ def test_summary_plan_selects_stages_through_the_last_stage(operator, capsys, th
     assert [source["source_id"] for source in plan["sources"]] == [source.source_id for source in DEFAULT_SOURCES]
     assert bool(plan["firms"]) == (through != "digests")
     assert plan["proposed_call_limit"] > 0
-    assert plan["settings"]["binder_title"] is None and plan["settings"]["format_markdown"] is False
+    assert plan["settings"]["binder_title"] is None
+    assert plan["settings"]["format_markdown"] is (through == "binder")
     # Re-planning identical content returns the same sealed plan.
     again = _invoke(capsys, "summary", "plan", "--job-dir", job, "--summary", SUMMARY, "--through", through)
     assert again == plan
@@ -123,6 +124,17 @@ def test_summary_plan_defaults_to_the_binder_with_its_options(operator, capsys):
     assert plan["stages"] == ["digests", "firm_pages", "binder"]
     assert plan["settings"]["binder_title"] == "Synthetic market views"
     assert plan["settings"]["format_markdown"] is True
+
+
+@pytest.mark.parametrize(("through", "option", "formatted"), [
+    ("binder", ("--no-format-markdown",), False),
+    ("binder", ("--format-markdown",), True),
+    ("firm-pages", ("--no-format-markdown",), False),
+])
+def test_summary_plan_freezes_the_requested_binder_formatting(operator, capsys, through, option, formatted):
+    _, job = operator
+    plan = _invoke(capsys, "summary", "plan", "--job-dir", job, "--summary", SUMMARY, "--through", through, *option)
+    assert plan["settings"]["format_markdown"] is formatted
 
 
 @pytest.mark.parametrize("option", [("--title", "Synthetic market views"), ("--format-markdown",)])

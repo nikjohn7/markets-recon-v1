@@ -101,10 +101,12 @@ class _Verified:
 
 def plan_summary(
     job_dir: str | Path, summary_id: str, *, stages: tuple[str, ...] = SUMMARY_STAGES,
-    title: str | None = None, format_markdown: bool = False,
+    title: str | None = None, format_markdown: bool | None = None,
     digest: ModelSettings | None = None, firm_page: ModelSettings | None = None,
 ) -> SummaryPlan:
     """Freeze an offline summary plan for a completed batch; makes no model calls.
+
+    Omitted Markdown formatting is on exactly when the binder stage is selected.
 
     Re-planning the same summary ID with identical content returns the
     existing plan; different content fails.
