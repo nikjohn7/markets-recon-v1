@@ -52,43 +52,31 @@ reviewed result and regenerate or withhold summaries after material changes.
 
 1. [Shared resumable batch runner](tasks/01-resumable-batch-runner.md).
    Prove the complete operator workflow with synthetic data, including
-   interrupted runs and explicit source failures.
-2. Connect the shared service to the app worker and an approved production
+   interrupted runs and explicit source failures, through reconciliation and
+   export. The same command can run an owner-authorized live batch with the
+   engine's current model setup.
+2. [Batch summaries and binder](tasks/02-batch-summaries.md). Add the
+   selectable digest, firm-page, and binder stages to the batch service, tied
+   to the authoritative results version.
+3. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.
-3. Build the dashboard workflow from input through evidence review and export.
+4. Build the dashboard workflow from input through evidence review and export.
    Confirm analyst actions and how analysts group their work before completing
    the review interface.
-4. Validate a packaged deployment, data access, retention, and recovery in the
+5. Validate a packaged deployment, data access, retention, and recovery in the
    agreed client environment.
 
 Provider choice, authentication, hosting, repository ownership, access and
 retention, expected workload, and analyst review actions still need owner or
-client decisions. Task 01 uses the current engine interface with fake runners
-for its acceptance checks.
+client decisions. Tasks 01 and 02 use the current engine interface with fake
+runners for their acceptance checks.
 
 ## Maintainer verification
 
-The initial tree was seeded from reviewed engine snapshot `3999168`, including
-all runtime prompts, the taxonomy, schema, and portable tests. Release work
-preserves the existing evidence and result contracts. Test new behavior with
-synthetic sources, and run the original saved-output qv3 checks for engine
-and batch work.
-
-Set `V1_ROOT` to the V1 checkout, `LEGACY_ROOT` to the maintainer's original
-development checkout, and `MR_POC_ROOT` to the unchanged POC reference. Run the
-maintainer suite from that development checkout so it can read its original
-harness and fixture manifest while importing the V1 engine.
-
-```sh
-(
-  cd "$LEGACY_ROOT" &&
-  PYTHONPATH="$V1_ROOT/src" MR_POC_ROOT="$MR_POC_ROOT" \
-    "$V1_ROOT/.venv/bin/python" -B -m pytest -q -p no:cacheprovider tests/regression
-)
-```
-
-The private suite fails visibly on missing or changed inputs. It verifies
-bounded saved-output compatibility. Synthetic engineering tests and approved
-live quality controls cover their own acceptance cases. Keep the originals,
-run plans, and recordings in the maintainer archive.
+Release work preserves the existing evidence and result contracts. Test new
+behavior with synthetic sources. The maintainer also runs a private engine
+parity check against earlier saved outputs after work that changes or newly
+drives the engine. Its inputs stay outside this repository. Task briefs record
+only its date and pass or fail counts, and a missing or changed input counts
+as a failure.
