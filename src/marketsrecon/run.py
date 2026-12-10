@@ -64,6 +64,7 @@ from marketsrecon.engine_settings import extract_json, resolve_engine_settings
 
 from marketsrecon.resources import PROMPTS_DIR
 ANALYZE_PROMPT = PROMPTS_DIR / "analyze_chunk.md"
+DEFAULT_ANALYZE_CODEX_MODEL = "gpt-6.2-sol"
 QUALIFIER_ANALYZE_PROMPT = PROMPTS_DIR / "analyze_qualifiers.md"
 QUALIFIER_TASK28_ANALYZE_PROMPT = PROMPTS_DIR / "analyze_qualifiers_task28.md"
 QUALIFIER_ANALYZE_PROMPTS = {
@@ -1715,7 +1716,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help="model for the analyze run: with --engine codex one of "
-        f"{', '.join(CODEX_MODELS)} (default gpt-6.2-sol); required with --engine claude",
+        f"{', '.join(CODEX_MODELS)} (default {DEFAULT_ANALYZE_CODEX_MODEL}); required with --engine claude",
     )
     parser.add_argument(
         "--effort",
@@ -1862,7 +1863,9 @@ def main() -> int:
     group_notes_text = None
     grouper_model, grouper_effort = args.grouper_model, args.grouper_effort
     try:
-        analyze_model = args.model if args.model is not None else ("gpt-6.2-sol" if args.engine == "codex" else None)
+        analyze_model = args.model if args.model is not None else (
+            DEFAULT_ANALYZE_CODEX_MODEL if args.engine == "codex" else None
+        )
         model, effort = resolve_engine_settings(args.engine, analyze_model, args.effort)
         checker_model, checker_effort = resolve_engine_settings(
             args.checker_engine, args.checker_model, args.checker_effort
