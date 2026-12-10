@@ -19,7 +19,7 @@ _BATCH_AUTHORIZATION = "authorization.json"
 _WATERMARK = "call-watermark.json"
 _OUTCOMES = frozenset({
     "success", "parse_error", "parser_error", "engine_error", "runner_error", "timeout", "recording_error",
-    "interrupted",
+    "interrupted", "rate_limited",
 })
 
 

@@ -1,0 +1,519 @@
+"""The default CLI transport, driven through ``llm.call_parsed`` with a fake process launcher.
+
+The launcher never starts a model CLI: it records the request and starts a
+local Python process that captures stdin and prints canned provider output.
+"""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pypdfium2
+import pytest
+
+from marketsrecon import cli_transport, llm, summarize
+from marketsrecon.cli_transport import CliTransport
+from marketsrecon.recording import RecordingContext, RecordingError, VisualPdfRequest
+from tests.unit.test_page_render import MIXED, synthetic_pdf
+
+CLAUDE_MODEL = "claude-haiku-5-5"
+CODEX_MODEL = "gpt-6.2-sol"
+ANSWER = '{"judgment": "absent"}'
+
+_ECHO = (
+    "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read()); "
+    "sys.stdout.write(open(sys.argv[2], encoding='utf-8').read()); "
+    "sys.stderr.write(bytes.fromhex(sys.argv[3]).decode()); sys.exit(int(sys.argv[4]))"
+)
+
+
+def _lines(*events):
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def claude_success(text=ANSWER, *, model=CLAUDE_MODEL, turns=1, stop="end_turn", output_tokens=10, extra=()):
+    return _lines(
+        {"type": "system", "subtype": "init"}, *extra,
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop}},
+        {"type": "result", "result": text, "is_error": False, "num_turns": turns, "modelUsage": {model: {}},
+         "usage": {"input_tokens": 5, "output_tokens": output_tokens}, "total_cost_usd": 0.001},
+    )
+
+
+def codex_success(text=ANSWER, *, usage=None, items=(), notices=()):
+    return _lines(
+        {"type": "thread.started"}, *notices, {"type": "turn.started"}, *items,
+        {"type": "item.completed", "item": {"id": "a", "type": "agent_message", "text": text}},
+        {"type": "turn.completed", "usage": usage or {"input_tokens": 5, "output_tokens": 10}},
+    )
+
+
+class Launcher:
+    """Fake ``Popen``: records each launch and replies from a list of (stdout, stderr, exit)."""
+
+    def __init__(self, tmp_path, replies):
+        self.tmp_path = tmp_path
+        self.replies = list(replies)
+        self.launches = []
+
+    def __call__(self, argv, **settings):
+        cwd = Path(settings["cwd"])
+        assert cwd.is_dir() and stat.S_IMODE(cwd.stat().st_mode) == 0o700
+        stdout, stderr, code = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        stdin = self.tmp_path / f"stdin-{len(self.launches)}.txt"
+        canned = self.tmp_path / f"stdout-{len(self.launches)}.txt"
+        canned.write_text(stdout, encoding="utf-8")
+        launch = {"argv": argv, "cwd": cwd, "env": settings["env"], "stdin_path": stdin,
+                  "cwd_files": sorted(path.name for path in cwd.iterdir())}
+        launch["read_pages"] = self._read_permission(argv)
+        self.launches.append(launch)
+        return subprocess.Popen([sys.executable, "-c", _ECHO, str(stdin), str(canned),
+                                 stderr.encode().hex(), str(code)], **settings)
+
+    @staticmethod
+    def _read_permission(argv):
+        """Inspect the file Claude may read while it still exists."""
+        if "--allowedTools" not in argv:
+            return None
+        rule = argv[argv.index("--allowedTools") + 1]
+        path = Path(rule[len("Read(/"):-1])
+        assert path.is_file() and stat.S_IMODE(path.stat().st_mode) == 0o600
+        if path.suffix != ".pdf":
+            return {"path": path, "bytes": path.read_bytes()}
+        with pypdfium2.PdfDocument(path) as document:
+            pages = []
+            for index in range(len(document)):
+                with closing(document[index]) as page, closing(page.get_textpage()) as text:
+                    pages.append(text.get_text_range().strip())
+        return {"path": path, "pages": pages}
+
+    def stdin(self, index=0):
+        return self.launches[index]["stdin_path"].read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def home(tmp_path):
+    path = tmp_path / "home"
+    path.mkdir()
+    return path
+
+
+def _transport(tmp_path, home, replies, **options):
+    launcher = Launcher(tmp_path, replies)
+    sleeps = []
+    environ = {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8",
+               "ANTHROPIC_API_KEY": "synthetic", "OPENAI_BASE_URL": "synthetic", **options.pop("environ", {})}
+    scratch = tmp_path / "scratch"
+    scratch.mkdir(exist_ok=True)
+    transport = CliTransport(launch=launcher, sleep=sleeps.append, environ=environ, scratch_root=scratch, **options)
+    return transport, launcher, sleeps
+
+
+def _prompt(tmp_path, text="Read the synthetic document and answer in JSON."):
+    path = tmp_path / "prompt.md"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _call(transport, tmp_path, *, engine, inputs=None, context=None, parser=llm.parse_quote_visual_verification,
+          **options):
+    context = context or RecordingContext("transport", tmp_path / "records", "visual_verifier")
+    model = CLAUDE_MODEL if engine == "claude" else CODEX_MODEL
+    return llm.call_parsed(_prompt(tmp_path), inputs or {}, engine=engine, model=model, effort="high",
+                           runner=transport, parser=parser, context=context, **options)
+
+
+def _records(context_dir):
+    index = json.loads((context_dir / "index.json").read_text())
+    return [json.loads((context_dir / item["file"]).read_text()) for item in index["attempts"]]
+
+
+def _visual_context(tmp_path, pdf, pages, complete=True):
+    return RecordingContext("transport", tmp_path / "records", "visual_verifier", input_files=(pdf,),
+                            visual_pdf=VisualPdfRequest(pdf, pages, complete))
+
+
+CLAUDE_FLAGS = [
+    "--permission-mode", "dontAsk", "--setting-sources", "",
+    "--settings", json.dumps({"disableAllHooks": True, "autoMemoryEnabled": False, "switchModelsOnFlag": False,
+                              "availableModels": [CLAUDE_MODEL]}, separators=(",", ":")),
+    "--disallowedTools", "mcp__*", "--safe-mode", "--disable-slash-commands", "--strict-mcp-config",
+    "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
+]
+CLAUDE_HEAD = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+               "--model", CLAUDE_MODEL, "--effort", "high"]
+CLAUDE_TAIL = ["--input-format", "text", "--autocompact", "975000"]
+CLAUDE_ENV = {
+    "CLAUDE_CODE_MAX_RETRIES": "0", "CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES": "0",
+    "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_ULTRATHINK": "1",
+}
+CODEX_ARGV = [
+    "codex", "-a", "never", "exec", "--strict-config", "--ignore-user-config", "--ignore-rules", "--ephemeral",
+    "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-m", CODEX_MODEL,
+    "-c", 'model_reasoning_effort="high"', "--enable", "skip_host_skill_discovery",
+    *[arg for feature in (
+        "apps", "apps_mcp_path_override", "browser_annotation_api", "browser_use", "browser_use_external",
+        "browser_use_full_cdp_access", "code_mode", "code_mode_host", "computer_use", "goals", "hooks",
+        "image_generation", "incremental_tools", "incremental_tools_legacy", "js_repl", "mcp_lazy_stdio_startup",
+        "memories", "multi_agent", "multi_agent_v2", "plugins", "remote_plugin", "shell_snapshot", "shell_tool",
+        "skill_search", "sleep_tool", "tool_suggest", "unbounded_connection_retries", "unified_exec",
+        "unified_exec_tty", "view_image") for arg in ("--disable", feature)],
+    *[arg for setting in (
+        'model_provider="openai"', 'forced_login_method="chatgpt"', 'web_search="disabled"', "mcp_servers={}",
+        "model_context_window=500000", "model_auto_compact_token_limit=475000", "project_doc_max_bytes=0",
+        "check_for_update_on_startup=false") for arg in ("-c", setting)],
+]
+
+
+def _scratch_is_clean(tmp_path):
+    return not any((tmp_path / "scratch").iterdir())
+
+
+def test_claude_text_route_runs_from_an_empty_private_folder(tmp_path, home):
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(), "", 0)])
+    result = _call(transport, tmp_path, engine="claude")
+    assert result.payload == "absent"
+    [launch] = launcher.launches
+    assert launch["argv"] == [*CLAUDE_HEAD, "--tools", "", *CLAUDE_FLAGS, "--max-turns", "1", *CLAUDE_TAIL]
+    assert launch["cwd_files"] == []
+    assert launch["env"] == {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8",
+                             **CLAUDE_ENV, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "128000"}
+    [record] = _records(tmp_path / "records")
+    assert launcher.stdin() == record["full_prompt"]
+    assert record["command"] == llm.ENGINE_CONFIGS["claude"].command(record["full_prompt"], model=CLAUDE_MODEL,
+                                                                     effort="high")
+    transport_facts = record["transport"]
+    assert transport_facts["route"] == "text" and transport_facts["argv"] == launch["argv"]
+    assert transport_facts["output_token_limit"] == 128_000
+    assert transport_facts["env_keys"] == sorted(launch["env"])
+    assert transport_facts["provider_check"]["turns"] == 1
+    assert _scratch_is_clean(tmp_path) and not launch["cwd"].exists()
+
+
+def test_claude_page_read_gets_a_scoped_pdf_and_a_rewritten_path(tmp_path, home):
+    pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED)
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(turns=3), "", 0)])
+    context = _visual_context(tmp_path, pdf, (3,))
+    _call(transport, tmp_path, engine="claude", context=context,
+          inputs={"native_source_path": str(pdf), "page": 3})
+    [launch] = launcher.launches
+    scoped = launch["read_pages"]["path"]
+    assert launch["read_pages"]["pages"] == ["", "", "Synthetic page three", ""]
+    assert launch["argv"] == [*CLAUDE_HEAD, "--tools", "Read", "--allowedTools", f"Read(/{scoped})", *CLAUDE_FLAGS,
+                              "--max-turns", "12", *CLAUDE_TAIL]
+    assert launch["cwd_files"] == [] and scoped.parent != launch["cwd"]
+    assert launch["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
+    stdin = launcher.stdin()
+    assert str(pdf) not in stdin and str(scoped) in stdin
+    [record] = _records(tmp_path / "records")
+    assert stdin == record["full_prompt"].replace(str(pdf), str(scoped))
+    assert str(pdf) in record["full_prompt"]
+    facts = record["transport"]
+    assert facts["route"] == "scoped_pdf" and facts["attached_pages"] == [3]
+    assert f"Read(/{cli_transport.CALL_DIR_PLACEHOLDER}/files/document.pdf)" in facts["argv"]
+    assert len(facts["scoped_pdf_sha256"]) == 64
+    assert record["visual_pdf"]["transport"] == "scoped_pdf"
+    assert record["visual_pdf"]["attached_pages"] == [3]
+    assert list(record["input_file_hashes"]) == [str(pdf.resolve())]
+    assert _scratch_is_clean(tmp_path)
+
+
+def test_incomplete_page_scope_uses_the_text_route(tmp_path, home):
+    pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED)
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(), "", 0)])
+    _call(transport, tmp_path, engine="claude", context=_visual_context(tmp_path, pdf, (3,), complete=False),
+          inputs={"native_source_path": str(pdf)})
+    assert launcher.launches[0]["argv"][launcher.launches[0]["argv"].index("--tools") + 1] == ""
+    [record] = _records(tmp_path / "records")
+    assert record["transport"]["route"] == "text"
+    assert record["visual_pdf"]["transport"] == "pdf_path" and record["visual_pdf"]["attached_pages"] == []
+
+
+def test_codex_page_read_gets_labelled_page_images_in_its_folder(tmp_path, home):
+    pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED)
+    transport, launcher, _ = _transport(tmp_path, home, [(codex_success(), "", 0)])
+    _call(transport, tmp_path, engine="codex", context=_visual_context(tmp_path, pdf, (1, 3)),
+          inputs={"native_source_path": str(pdf)})
+    [launch] = launcher.launches
+    names = ["physical-page-0001.png", "physical-page-0003.png"]
+    assert launch["argv"] == [*CODEX_ARGV, "--image", names[0], "--image", names[1], "--", "-"]
+    assert launch["cwd_files"] == names
+    assert launch["env"] == {"HOME": str(home), "PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+    [record] = _records(tmp_path / "records")
+    notice = ("The only PDF material available is the attached page images, in order. "
+              "Physical PDF page numbers are 1, 3. Each image is labelled at the top. "
+              "Use these physical page numbers as locators. Read the attachments directly.\n\n")
+    assert launcher.stdin() == notice + record["full_prompt"].replace(str(pdf), "the attached rendered physical pages")
+    facts = record["transport"]
+    assert facts["route"] == "page_images" and facts["attached_pages"] == [1, 3]
+    assert [(image["name"], image["page"]) for image in facts["images"]] == list(zip(names, [1, 3]))
+    assert all(len(image["sha256"]) == 64 and image["bytes"] > 0 and max(image["width"], image["height"]) <= 2048
+               for image in facts["images"])
+    assert record["visual_pdf"]["transport"] == "page_images"
+    assert list(record["input_file_hashes"]) == [str(pdf.resolve())]
+    assert facts["output_token_limit"] is None
+    assert _scratch_is_clean(tmp_path)
+
+
+def test_codex_text_route_has_no_images(tmp_path, home):
+    transport, launcher, _ = _transport(tmp_path, home, [(codex_success(), "", 0)])
+    _call(transport, tmp_path, engine="codex")
+    assert launcher.launches[0]["argv"] == [*CODEX_ARGV, "--", "-"]
+    assert launcher.launches[0]["cwd_files"] == []
+
+
+@pytest.mark.parametrize("location", ["home", "codex_home"])
+@pytest.mark.parametrize("name", ["AGENTS.md", "AGENTS.override.md"])
+def test_codex_refuses_global_instructions(tmp_path, home, location, name):
+    folder = home / ".codex" if location == "home" else tmp_path / "codex-home"
+    folder.mkdir()
+    (folder / name).write_text("Synthetic instruction")
+    reserved = []
+    transport, launcher, _ = _transport(tmp_path, home, [(codex_success(), "", 0)],
+                                        environ={"CODEX_HOME": str(tmp_path / "codex-home")})
+    context = RecordingContext("transport", tmp_path / "records", "analyze",
+                               reserve_attempt=lambda context, record: reserved.append(record))
+    with pytest.raises(cli_transport.TransportStop, match="global instructions") as error:
+        _call(transport, tmp_path, engine="codex", context=context)
+    assert isinstance(error.value, RecordingError)
+    assert launcher.launches == [] and reserved == []
+    (folder / name).write_text("")
+    _call(transport, tmp_path, engine="codex")
+    assert len(launcher.launches) == 1
+
+
+def test_summary_digest_reads_a_private_copy_of_the_whole_document(tmp_path, home):
+    document = tmp_path / "outlook.md"
+    document.write_text("# Synthetic outlook\n\nWe are overweight synthetic equities.\n", encoding="utf-8")
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success('{"ok": true}', turns=2), "", 0)])
+    context = RecordingContext("transport", tmp_path / "records", "digest", input_files=(document,),
+                               document_read=document)
+    _call(transport, tmp_path, engine="claude", context=context, parser=json.loads,
+          inputs={"native_source_path": str(document.resolve())})
+    [launch] = launcher.launches
+    copy = launch["read_pages"]["path"]
+    assert launch["read_pages"]["bytes"] == document.read_bytes()
+    assert launch["argv"] == [*CLAUDE_HEAD, "--tools", "Read", "--allowedTools", f"Read(/{copy})", *CLAUDE_FLAGS,
+                              "--max-turns", "12", *CLAUDE_TAIL]
+    assert launch["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "32000"
+    assert str(document.resolve()) not in launcher.stdin() and str(copy) in launcher.stdin()
+    [record] = _records(tmp_path / "records")
+    assert record["transport"]["route"] == "document_read"
+    assert _scratch_is_clean(tmp_path)
+
+
+def test_summary_calls_request_the_document_read_and_three_rate_limit_retries(tmp_path, monkeypatch):
+    from tests.unit.test_stage_recording import _invoke
+
+    calls = []
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs)
+        raise RuntimeError("stop after capture")
+
+    monkeypatch.setattr(summarize.llm, "call_parsed", capture)
+    for stage in ("digest", "firm_page"):
+        context = RecordingContext("transport", tmp_path / "records", stage)
+        with pytest.raises(RuntimeError, match="stop after capture"):
+            _invoke(stage, tmp_path / stage, lambda *args: None, context)
+    digest, firm_page = calls
+    assert digest["rate_limit_retries"] == firm_page["rate_limit_retries"] == summarize.SUMMARY_RATE_LIMIT_RETRIES == 3
+    assert digest["context"].document_read is not None
+    assert digest["context"].document_read in digest["context"].input_files
+    assert firm_page["context"].document_read is None
+
+
+# Provider output checks ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("stdout, message", [
+    (claude_success(stop="max_tokens"), "truncated"),
+    (claude_success(model="claude-opus-5-5"), "approved model"),
+    (claude_success(turns=2), "turn count"),
+    (claude_success(output_tokens=128_001), "output tokens"),
+    (claude_success(extra=({"type": "system", "subtype": "compact_boundary"},)), "compacted"),
+])
+def test_claude_output_check_failures_are_engine_errors(tmp_path, home, stdout, message):
+    transport, launcher, _ = _transport(tmp_path, home, [(stdout, "", 0)])
+    with pytest.raises(RuntimeError, match=message) as error:
+        _call(transport, tmp_path, engine="claude")
+    assert len(launcher.launches) == 1  # no repair
+    [record] = _records(tmp_path / "records")
+    assert record["status"] == "engine_error" and message in record["provider_check_error"]
+
+
+def _item(kind, **fields):
+    return {"type": "item.completed", "item": {"id": kind, "type": kind, **fields}}
+
+
+UNDER_DEVELOPMENT = _item("error", message="Under-development features enabled: skip_host_skill_discovery. "
+                                           "Configure in synthetic-home/config.toml.")
+CODE_MODE = _item("error", message="Code Mode is unavailable because code-mode host is disabled. Synthetic.")
+
+
+@pytest.mark.parametrize("stdout, stderr, message", [
+    (codex_success(items=(_item("command_execution", command="ls"),)), "", "tool"),
+    (codex_success(notices=(UNDER_DEVELOPMENT, UNDER_DEVELOPMENT)), "", "startup"),
+    (codex_success(notices=(_item("error", message="Unexpected startup warning."),)), "", "startup"),
+    (codex_success(usage={"output_tokens": 128_000}), "", "output reserve"),
+    (codex_success(), "falling back to another model", "fallback"),
+    (codex_success("  "), "", "empty answer"),
+    (_lines({"type": "thread.started"}, {"type": "turn.started", "model": "gpt-5.5"},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": ANSWER}},
+            {"type": "turn.completed", "usage": {}}), "", "different model"),
+])
+def test_codex_output_check_failures_are_engine_errors(tmp_path, home, stdout, stderr, message):
+    transport, _, _ = _transport(tmp_path, home, [(stdout, stderr, 0)])
+    with pytest.raises(RuntimeError, match=message):
+        _call(transport, tmp_path, engine="codex")
+    [record] = _records(tmp_path / "records")
+    assert record["status"] == "engine_error"
+
+
+def test_codex_accepts_each_startup_notice_once_and_zero_usage_is_unknown(tmp_path, home):
+    stdout = codex_success(notices=(UNDER_DEVELOPMENT, CODE_MODE), usage={"input_tokens": 0, "output_tokens": 0})
+    transport, _, _ = _transport(tmp_path, home, [(stdout, "", 0)])
+    assert _call(transport, tmp_path, engine="codex").payload == "absent"
+    [record] = _records(tmp_path / "records")
+    assert record["transport"]["provider_check"]["startup_notices"] == 2
+    assert record["usage"] is None and "unknown" in record["usage_reason"]
+    assert record["raw_provider_usage"] == {"input_tokens": 0, "output_tokens": 0}
+
+
+# Request-size guards ---------------------------------------------------------------
+
+
+def _reserving_context(tmp_path, stage="analyze", **fields):
+    reserved = []
+
+    def reserve(context, record):
+        reserved.append(record["attempt"])
+        return lambda path, record: None
+
+    return RecordingContext("transport", tmp_path / "records", stage, reserve_attempt=reserve, **fields), reserved
+
+
+@pytest.mark.parametrize("engine, inputs, template_vars, error, message", [
+    ("claude", {"text": "x" * 840_001}, None, cli_transport.CallRejected, "Claude prompt"),
+    ("claude", {"text": "x" * 810_000}, None, cli_transport.CallRejected, "Claude prompt"),  # context screen
+    ("codex", {"text": "x" * 400_000}, None, cli_transport.CallRejected, "Codex prompt"),
+    ("claude", {}, {"memory": "m" * 96_001}, cli_transport.CallRejected, "ledger"),
+    ("claude", {"candidates": [{"index": index} for index in range(385)]}, None, cli_transport.TransportStop,
+     "384 candidates"),
+    ("claude", {"candidates": [{"index": 1}, {"index": 0}]}, None, cli_transport.TransportStop, "out of order"),
+])
+def test_size_guards_fail_before_reservation_and_launch(tmp_path, home, engine, inputs, template_vars, error, message):
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(), "", 0)])
+    context, reserved = _reserving_context(tmp_path, stage="checker")
+    with pytest.raises(error, match=message):
+        llm.call_parsed(_prompt(tmp_path), inputs, engine=engine, model=CLAUDE_MODEL if engine == "claude" else CODEX_MODEL,
+                        effort="high", runner=transport, parser=json.loads, context=context,
+                        template_vars=template_vars)
+    assert reserved == [] and launcher.launches == []
+    assert not (tmp_path / "records" / "index.json").exists()
+
+
+def test_codex_page_limit_is_a_call_failure(tmp_path, home):
+    pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED * 2)
+    transport, launcher, _ = _transport(tmp_path, home, [(codex_success(), "", 0)])
+    with pytest.raises(cli_transport.CallRejected, match="5 pages"):
+        _call(transport, tmp_path, engine="codex", context=_visual_context(tmp_path, pdf, (1, 2, 3, 4, 5, 6)),
+              inputs={"native_source_path": str(pdf)})
+    assert launcher.launches == []
+
+
+def test_oversized_repair_payload_stops_the_unit(tmp_path, home):
+    huge = "y" * 300_001
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(huge), "", 0)])
+    context, reserved = _reserving_context(tmp_path)
+    with pytest.raises(cli_transport.TransportStop, match="repair"):
+        _call(transport, tmp_path, engine="claude", context=context, parser=json.loads)
+    assert reserved == [1] and len(launcher.launches) == 1
+    assert [record["status"] for record in _records(tmp_path / "records")] == ["parse_error"]
+
+
+def test_scoped_pdf_outside_the_document_is_a_call_failure_after_reservation(tmp_path, home):
+    pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED)
+    transport, launcher, _ = _transport(tmp_path, home, [(claude_success(), "", 0)])
+    context, reserved = _reserving_context(tmp_path, input_files=(pdf,), visual_pdf=VisualPdfRequest(pdf, (9,), True))
+    with pytest.raises(cli_transport.CallRejected, match="outside"):
+        _call(transport, tmp_path, engine="claude", context=context, inputs={"native_source_path": str(pdf)})
+    assert reserved == [1] and launcher.launches == []
+    [record] = _records(tmp_path / "records")
+    assert record["status"] == "runner_error" and record["transport"]["route"] == "scoped_pdf"
+    assert _scratch_is_clean(tmp_path)
+
+
+# Rate limits ---------------------------------------------------------------------
+
+
+def test_rate_limited_call_waits_and_retries_once_with_both_attempts_recorded(tmp_path, home):
+    limited = (_lines({"type": "result", "is_error": True, "result": "You've hit your limit"}),
+               "HTTP 429 Too Many Requests; retry-after: 7", 1)
+    transport, launcher, sleeps = _transport(tmp_path, home, [limited, (claude_success(), "", 0)])
+    context, reserved = _reserving_context(tmp_path)
+    result = _call(transport, tmp_path, engine="claude", context=context)
+    assert result.payload == "absent" and result.attempts == 2
+    assert sleeps == [7] and reserved == [1, 2] and len(launcher.launches) == 2
+    assert launcher.stdin(0) == launcher.stdin(1)
+    first, second = _records(tmp_path / "records")
+    assert (first["status"], first["rate_limit_wait_seconds"]) == ("rate_limited", 7)
+    assert second["status"] == "success" and second["full_prompt"] == first["full_prompt"]
+
+
+def test_second_rate_limit_fails_the_call(tmp_path, home):
+    limited = ("", "rate_limit_error: synthetic", 1)
+    transport, _, sleeps = _transport(tmp_path, home, [limited])
+    context, reserved = _reserving_context(tmp_path)
+    with pytest.raises(RuntimeError, match="terminal result") as error:
+        _call(transport, tmp_path, engine="claude", context=context)
+    assert sleeps == [60] and reserved == [1, 2]
+    statuses = [(record["status"], record["rate_limit_wait_seconds"]) for record in _records(tmp_path / "records")]
+    assert statuses == [("rate_limited", 60), ("engine_error", None)]
+    assert len(error.value.record_paths) == 2
+
+
+def test_rate_limit_retries_are_configurable_and_never_read_model_prose(tmp_path):
+    sleeps, calls = [], []
+
+    def runner(command, prompt):
+        calls.append(prompt)
+        if len(calls) <= 3:
+            raise cli_transport.RateLimited("synthetic limit", 0)
+        return subprocess.CompletedProcess(command, 1, "the model wrote: rate limit 429", "")
+
+    context = RecordingContext("transport", tmp_path / "records", "digest")
+    with pytest.raises(RuntimeError, match="non-zero"):
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, rate_limit_retries=3, sleep=sleeps.append)
+    assert sleeps == [1, 1, 1] and len(calls) == 4
+    assert [record["status"] for record in _records(tmp_path / "records")] == [
+        "rate_limited", "rate_limited", "rate_limited", "engine_error"]
+
+
+def test_no_rate_limit_retry_when_disabled(tmp_path):
+    def runner(command, prompt):
+        raise cli_transport.RateLimited("synthetic limit", 5)
+
+    context = RecordingContext("transport", tmp_path / "records", "visual_verifier")
+    with pytest.raises(cli_transport.RateLimited):
+        llm.call_parsed(_prompt(tmp_path), {}, engine="claude", model=CLAUDE_MODEL, runner=runner,
+                        parser=json.loads, context=context, rate_limit_retries=0, sleep=pytest.fail)
+    [record] = _records(tmp_path / "records")
+    assert (record["status"], record["rate_limit_wait_seconds"]) == ("runner_error", None)
+
+
+@pytest.mark.parametrize("stdout, stderr, expected", [
+    ("", "Error: 429", 60),
+    ("", "usage limit reached, Retry-After: 0", 1),
+    (_lines({"type": "turn.failed", "error": {"message": "Too Many Requests", "retry_after": 30}}), "", 30),
+    (_lines({"type": "item.completed", "item": {"type": "agent_message", "text": "rate limit"}}), "", None),
+    ("plain model prose about a rate limit", "", None),
+])
+def test_rate_limit_detection_reads_diagnostics_only(stdout, stderr, expected):
+    assert cli_transport.rate_limit_delay(stdout, stderr) == expected

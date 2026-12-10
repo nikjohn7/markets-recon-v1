@@ -20,7 +20,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from marketsrecon.engine_settings import extract_json
-from marketsrecon.llm_watchdog import claude_result, run_cli, streaming_command
+from marketsrecon import cli_transport
+from marketsrecon.cli_transport import CliTransport, TransportRequest
+from marketsrecon.llm_watchdog import claude_result
 from marketsrecon.schemas import CandidateCall, CheckVerdict, QualifierOnly, SchemaError
 from marketsrecon import provenance
 from marketsrecon.recording import (
@@ -135,6 +137,7 @@ def call(
     template_vars: dict[str, Any] | None = None,
     context: RecordingContext | None = None,
     qualifier_mode: bool = False,
+    rate_limit_retries: int = 1,
 ) -> LLMCallResult:
     """Call one engine with fresh subprocess context and parse candidate JSON.
 
@@ -161,6 +164,7 @@ def call(
         template_vars=template_vars,
         parser=parse_qualifier_response if qualifier_mode else parse_response,
         context=context,
+        rate_limit_retries=rate_limit_retries,
     )
     candidates, summary = result.payload
     qualifier_only = _parse_qualifier_only(json.loads(extract_json(result.raw_response))) if qualifier_mode else ()
@@ -181,11 +185,19 @@ def call_parsed(
     template_vars: dict[str, Any] | None = None,
     parser: Callable[[str], Any],
     context: RecordingContext | None = None,
+    rate_limit_retries: int = 1,
+    sleep: Callable[[float], None] | None = None,
 ) -> ParsedCallResult:
     """Like ``call`` but with a step-specific response parser (checker/arbiter).
 
     The parser receives the response text and must raise on contract violations.
     The repair prompt and final parse error name the expected ``repair_format``.
+
+    A rate-limited attempt is recorded with status ``rate_limited`` and the
+    wait, then the same prompt runs again as the next attempt after ``sleep``,
+    up to ``rate_limit_retries`` times per call. Retries use no repair, and
+    each attempt takes its own reservation. ``sleep`` defaults to a
+    transport-aware runner's ``sleep``, else ``time.sleep``.
     """
     config = ENGINE_CONFIGS.get(engine)
     if config is None:
@@ -201,6 +213,8 @@ def call_parsed(
     context = require_context(context)
     if isinstance(max_repair_attempts, bool) or not isinstance(max_repair_attempts, int) or max_repair_attempts < 0:
         raise ValueError("max_repair_attempts must be a non-negative integer")
+    if isinstance(rate_limit_retries, bool) or not isinstance(rate_limit_retries, int) or rate_limit_retries < 0:
+        raise ValueError("rate_limit_retries must be a non-negative integer")
     prompt_path = Path(prompt_file)
     prompt_bytes = prompt_path.read_bytes()
     template = prompt_bytes.decode("utf-8")
@@ -233,8 +247,8 @@ def call_parsed(
             pdf_path = str(visual_pdf.pdf_path.resolve())
             if pdf_path not in input_file_hashes:
                 raise ValueError("visual PDF must be included in the recorded input files")
-            # This CLI adapter passes a path in the prompt. Its output contains
-            # no reliable page-open events, including when rendering succeeds.
+            # The transport updates the delivery route and attached pages. CLI
+            # output contains no reliable page-open events.
             metadata["visual_pdf"] = {
                 "pdf_path": pdf_path,
                 "pdf_sha256": input_file_hashes[pdf_path],
@@ -244,15 +258,44 @@ def call_parsed(
                 "attached_pages": [],
                 "opened_pages": None,
             }
+        if context.document_read is not None and str(context.document_read.resolve()) not in input_file_hashes:
+            raise ValueError("a document read must be included in the recorded input files")
     except (OSError, TypeError, ValueError) as exc:
         raise RecordingError(f"could not capture model-call inputs: {exc}") from exc
     prompt = _compose_prompt(base_prompt, inputs)
     last_error = ""
     raw_response = ""
     record_paths: list[Path] = []
+    if runner is None:
+        runner = _default_runner
+    transport_aware = callable(getattr(type(runner), "run_request", None))
+    if sleep is None:
+        runner_sleep = getattr(runner, "sleep", None) if transport_aware else None
+        sleep = runner_sleep if callable(runner_sleep) else time.sleep
+    repair: tuple[str, str] | None = None
+    repairs_used = 0
+    rate_limit_waits = 0
+    attempt = 0
 
-    for attempt in range(1, max_repair_attempts + 2):
+    while True:
+        attempt += 1
         command = config.command(prompt, model=model, effort=effort)
+        request = None
+        if transport_aware:
+            request = TransportRequest(
+                engine=engine, model=model, effort=effort, command=tuple(command), prompt=prompt,
+                stage=context.stage, visual_pdf=context.visual_pdf, document_read=context.document_read,
+                input_file_hashes=dict(input_file_hashes), inputs=inputs,
+                memory=_memory_text(template_vars), repair=repair,
+            )
+            check = getattr(runner, "check_request", None)
+            if callable(check):
+                # Requests the transport would refuse are never reserved or launched.
+                try:
+                    check(request)
+                except Exception as exc:
+                    _attach_record_paths(exc, record_paths)
+                    raise
         started_at = datetime.now(timezone.utc).isoformat()
         started = time.monotonic()
         record = {
@@ -265,6 +308,8 @@ def call_parsed(
             "raw_provider_usage": None, "provider_reported_cost_usd": None,
             "estimated_api_equivalent_cost": None, "actual_expenditure": None,
         }
+        if "visual_pdf" in metadata:
+            record["visual_pdf"] = dict(metadata["visual_pdf"])
 
         complete_reservation = None
         settled = False  # set once persist() has run for this attempt, so it never runs twice
@@ -280,19 +325,29 @@ def call_parsed(
             if complete_reservation is not None:
                 complete_reservation(path, record)
 
+        def rate_limited(delay: int | None) -> bool:
+            """Record a rate-limited attempt; True when it is retried after waiting."""
+            nonlocal rate_limit_waits
+            if delay is None:
+                return False
+            retry = rate_limit_waits < rate_limit_retries
+            record["rate_limit_wait_seconds"] = delay if retry else None
+            if not retry:
+                return False
+            persist("rate_limited")
+            rate_limit_waits += 1
+            sleep(delay)
+            return True
+
         try:
             if context.reserve_attempt is not None:
                 complete_reservation = context.reserve_attempt(context, record)
-            outbound = None
+            transport_error = None
             try:
-                if runner is None:
-                    # Keep the canonical recorded request available to replay, and
-                    # record the live transport separately. Piped stdin also avoids
-                    # per-argument length limits for whole-document requests.
-                    outbound = _transport_command(command)
-                    record["transport_command"] = outbound
-                    record["prompt_transport"] = "stdin"
-                    completed = _default_runner(command, prompt)
+                if request is not None:
+                    result = runner.run_request(request)
+                    completed, transport_error = result.completed, result.error
+                    _record_transport(record, result.transport)
                 elif callable(getattr(type(runner), "run_recorded", None)):
                     # Control harnesses can opt in to the declared attempt inputs.
                     completed = runner.run_recorded(command, prompt, dict(input_file_hashes))
@@ -302,23 +357,26 @@ def call_parsed(
                 interrupted = not isinstance(exc, Exception)
                 if interrupted and complete_reservation is None:
                     raise
+                if isinstance(getattr(exc, "transport", None), dict):
+                    _record_transport(record, exc.transport)
                 record["raw_stdout"] = _text(getattr(exc, "stdout", None) or getattr(exc, "output", None))
                 record["raw_stderr"] = _text(getattr(exc, "stderr", None))
                 record["exception"] = {"type": type(exc).__name__, "message": str(exc)}
                 record["exit_code"] = getattr(exc, "returncode", None)
                 try:
                     text, usage, cost, _ = _provider_output(engine, record["raw_stdout"])
+                    _record_usage(record, engine, usage)
                     record["response_text"] = text
-                    record["raw_provider_usage"] = _safe_provider_usage(usage)
-                    record["usage"] = _reported_tokens(usage)
-                    record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
                     record["provider_reported_cost_usd"] = cost
                 except (ValueError, TypeError, AttributeError):
                     pass  # Preserve partial streams even when their event is incomplete.
                 if interrupted:
                     persist("interrupted")
-                else:
-                    persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
+                    _attach_record_paths(exc, record_paths)
+                    raise
+                if rate_limited(_rate_limit_delay(exc)):
+                    continue
+                persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
                 _attach_record_paths(exc, record_paths)
                 raise
             record["raw_stdout"] = completed.stdout or ""
@@ -326,19 +384,22 @@ def call_parsed(
             record["exit_code"] = completed.returncode
             try:
                 raw_response, usage, provider_cost, provider_error = _provider_output(
-                    engine, completed.stdout or "", require_claude_result=outbound is not None and completed.args == outbound,
+                    engine, completed.stdout or "", require_claude_result=request is not None,
                 )
             except (ValueError, TypeError, AttributeError):
                 # Malformed event output still becomes a parse failure and is repairable.
                 raw_response, usage, provider_cost, provider_error = completed.stdout or "", None, None, None
             record["response_text"] = raw_response
-            record["raw_provider_usage"] = _safe_provider_usage(usage)
-            record["usage"] = _reported_tokens(usage)
-            record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
+            _record_usage(record, engine, usage)
             record["provider_reported_cost_usd"] = provider_cost
-            if completed.returncode != 0 or provider_error:
+            if completed.returncode != 0 or provider_error or transport_error:
+                if rate_limited(cli_transport.rate_limit_delay(completed.stdout, completed.stderr)):
+                    continue
+                if transport_error and not provider_error and completed.returncode == 0:
+                    record["provider_check_error"] = transport_error
                 persist("engine_error")
-                exc = RuntimeError(provider_error or (completed.stderr or "").strip() or f"{engine} exited with non-zero status")
+                exc = RuntimeError(provider_error or transport_error or (completed.stderr or "").strip()
+                                   or f"{engine} exited with non-zero status")
                 _attach_record_paths(exc, record_paths)
                 raise exc
             try:
@@ -353,6 +414,10 @@ def call_parsed(
                 last_error = str(exc)
                 record["parse_error"] = {"type": type(exc).__name__, "message": last_error}
                 persist("parse_error")
+                if repairs_used >= max_repair_attempts:
+                    break
+                repairs_used += 1
+                repair = (raw_response, last_error)
                 prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
             except Exception as exc:
                 record["parse_error"] = {"type": type(exc).__name__, "message": str(exc)}
@@ -382,6 +447,42 @@ def call_parsed(
     exc = LLMParseError(f"invalid LLM {repair_format} after repair attempts: {last_error}")
     _attach_record_paths(exc, record_paths)
     raise exc
+
+
+def _memory_text(template_vars: dict[str, Any] | None) -> str | None:
+    memory = (template_vars or {}).get("memory")
+    return memory if isinstance(memory, str) else None
+
+
+def _rate_limit_delay(exc: BaseException) -> int | None:
+    """Rate-limit wait for a failed runner call; transport refusals never retry."""
+    if isinstance(exc, cli_transport.RateLimited):
+        return max(1, int(exc.delay))
+    if isinstance(exc, (cli_transport.CallRejected, RecordingError)):
+        return None
+    return cli_transport.rate_limit_delay(_text(getattr(exc, "stdout", None) or getattr(exc, "output", None)),
+                                          _text(getattr(exc, "stderr", None)))
+
+
+def _record_transport(record: dict[str, Any], transport: dict[str, Any]) -> None:
+    """Keep the transport facts; their artifacts are not recorded input files."""
+    record["transport"] = jsonable(transport)
+    visual = record.get("visual_pdf")
+    if visual is not None:
+        route = transport.get("route")
+        visual["transport"] = route if route in ("scoped_pdf", "page_images") else "pdf_path"
+        visual["attached_pages"] = list(transport.get("attached_pages", []))
+
+
+def _record_usage(record: dict[str, Any], engine: str, usage: Any) -> None:
+    record["raw_provider_usage"] = _safe_provider_usage(usage)
+    if engine == "codex" and isinstance(usage, dict) and usage and not any(usage.values()):
+        # Codex reports zeros when it did not measure the turn.
+        record["usage"] = None
+        record["usage_reason"] = "provider reported only zero token counts; usage is unknown"
+        return
+    record["usage"] = _reported_tokens(usage)
+    record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
 
 
 def _attach_record_paths(exc: Exception, paths: list[Path]) -> None:
@@ -654,16 +755,8 @@ def parse_quote_visual_verification(raw_response: str) -> str:
     return judgment
 
 
-def _transport_command(command: list[str]) -> list[str]:
-    engine = command[0]
-    outbound = streaming_command(command[:-1], engine=engine)
-    if engine == "codex":
-        outbound.append("-")
-    return outbound
-
-
-def _default_runner(command: list[str], prompt: str) -> subprocess.CompletedProcess[str]:
-    return run_cli(_transport_command(command), engine=command[0], stdin_prompt=prompt)
+# The default runner. Tests replace this seam with an injected fake.
+_default_runner: Any = CliTransport()
 
 
 def _fill_template(base_prompt: str, template_vars: dict[str, Any] | None) -> str:

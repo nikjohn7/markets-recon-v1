@@ -52,6 +52,8 @@ class RecordingContext:
     input_files: tuple[Path, ...] = ()
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     visual_pdf: VisualPdfRequest | None = None
+    # A whole native document the call may read (summary digests).
+    document_read: Path | None = None
     reserve_attempt: AttemptReservation | None = field(
         default=None, repr=False, compare=False, metadata={"record": False},
     )
@@ -62,6 +64,8 @@ class RecordingContext:
         object.__setattr__(self, "record_dir", Path(self.record_dir))
         object.__setattr__(self, "input_files", tuple(Path(p) for p in self.input_files))
         object.__setattr__(self, "upstream_lineage", tuple(self.upstream_lineage))
+        if self.document_read is not None:
+            object.__setattr__(self, "document_read", Path(self.document_read))
 
     def for_stage(self, stage: str, **changes: Any) -> RecordingContext:
         return replace(self, stage=stage, **changes)

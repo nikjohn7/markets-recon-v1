@@ -36,6 +36,8 @@ PINNED_DIGEST_SONNET_ID = "claude-sonnet-5-5"
 PINNED_FIRMPAGE_SONNET_ID = "claude-sonnet-5-5"
 DIGEST_ENGINE, DIGEST_MODEL, DIGEST_EFFORT = "claude", PINNED_DIGEST_SONNET_ID, "medium"
 FIRMPAGE_ENGINE, FIRMPAGE_MODEL, FIRMPAGE_EFFORT = "claude", PINNED_FIRMPAGE_SONNET_ID, "high"
+# Digests and firm pages wait out up to three rate limits per call.
+SUMMARY_RATE_LIMIT_RETRIES = 3
 
 Runner = Callable[[list[str], str], object]
 
@@ -277,6 +279,7 @@ def digest_source(
         "digest", source_id=doc.source_id, chunk_id=None,
         input_files=input_files,
         upstream_lineage=(doc.document_version_id,),
+        document_read=source.native_doc,
     )
     result = llm.call_parsed(
         DIGEST_PROMPT,
@@ -286,7 +289,7 @@ def digest_source(
         effort=effort,
         runner=runner,
         template_vars={"memory": source.memory_path.read_text(encoding="utf-8")},
-        parser=parse_digest, context=context,
+        parser=parse_digest, context=context, rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
     )
     stances = [
         {"asset_class": call["sub_asset_leaf"], "stance": rc.VIEW_WORDS[call["view"]].lower(),
@@ -381,6 +384,7 @@ def write_firm_page(
         effort=effort,
         runner=runner,
         parser=parse_firm_page, repair_format="Markdown", context=context,
+        rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
     )
     return result.payload
 
