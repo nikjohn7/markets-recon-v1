@@ -148,11 +148,16 @@ def render_page_images(pdf: Path, pages: Sequence[int], directory: Path) -> list
                     with closing(page.render(scale=scale)) as bitmap:
                         raster = bitmap.to_pil().convert("RGB")
                 width, height = raster.size
-                if max(width, height + IMAGE_LABEL_HEIGHT) > IMAGE_MAX_AXIS_PIXELS:
+                label = image_label(number)
+                measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+                label_right = measure.textbbox(IMAGE_LABEL_ORIGIN, label, font=font)[2]
+                # A narrow page widens the canvas so the whole label shows.
+                canvas_width = max(width, label_right + IMAGE_LABEL_ORIGIN[0])
+                if max(canvas_width, height + IMAGE_LABEL_HEIGHT) > IMAGE_MAX_AXIS_PIXELS:
                     raise PageRenderError(f"physical page {number} exceeds the reference image size")
-                image = Image.new("RGB", (width, height + IMAGE_LABEL_HEIGHT), "white")
+                image = Image.new("RGB", (canvas_width, height + IMAGE_LABEL_HEIGHT), "white")
                 image.paste(raster, (0, IMAGE_LABEL_HEIGHT))
-                ImageDraw.Draw(image).text(IMAGE_LABEL_ORIGIN, image_label(number), fill="black", font=font)
+                ImageDraw.Draw(image).text(IMAGE_LABEL_ORIGIN, label, fill="black", font=font)
                 path = directory / image_name(number)
                 with _exclusive(path) as output:
                     image.save(output, "PNG")

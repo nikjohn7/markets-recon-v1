@@ -40,6 +40,7 @@ from marketsrecon import llm_watchdog, page_render
 from marketsrecon.page_render import IMAGE_MAX_PAGES
 from marketsrecon.recording import RecordingError, VisualPdfRequest
 
+CODEX_HOME_ENV = "CODEX_HOME"
 ENV_ALLOWLIST = ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
 CLAUDE_ENV = {
     "CLAUDE_CODE_MAX_RETRIES": "0",
@@ -430,6 +431,9 @@ class CliTransport:
     def _environment(self, engine: str, route: str) -> dict[str, str]:
         source = os.environ if self.environ is None else self.environ
         env = {key: source[key] for key in ENV_ALLOWLIST if key in source}
+        if engine == "codex" and source.get(CODEX_HOME_ENV):
+            # The home that _check_codex_home screened is the one Codex must use.
+            env[CODEX_HOME_ENV] = source[CODEX_HOME_ENV]
         if engine == "claude":
             tokens = TEXT_OUTPUT_TOKENS if route == "text" else READ_OUTPUT_TOKENS
             env.update(CLAUDE_ENV, **{OUTPUT_TOKEN_ENV: str(tokens)})
@@ -438,8 +442,8 @@ class CliTransport:
     def _check_codex_home(self) -> None:
         source = os.environ if self.environ is None else self.environ
         homes = []
-        if source.get("CODEX_HOME"):
-            homes.append(Path(source["CODEX_HOME"]))
+        if source.get(CODEX_HOME_ENV):
+            homes.append(Path(source[CODEX_HOME_ENV]))
         if source.get("HOME"):
             homes.append(Path(source["HOME"]) / ".codex")
         if not homes:
@@ -489,21 +493,23 @@ class CliTransport:
         self._check_argv(argv, self._environment(engine, route))
 
     @staticmethod
-    def _claude_size(prompt_bytes: int, pages: int, *, document_bytes: int = 0) -> dict[str, int]:
+    def _claude_size(prompt_bytes: int, pages: int, *, document_bytes: int | None = None) -> dict[str, int]:
         """Screen one Claude request: the stdin limit, then a single-read context bound.
 
         A whole-document read counts the document's file bytes toward the
         context bound as an upper bound for its tokens; the stdin limit covers
-        the prompt bytes sent on stdin only.
+        the prompt bytes sent on stdin only. Page and document reads run with the
+        read output limit, so they reserve that limit rather than the text one.
         """
-        per_turn = READ_OUTPUT_TOKENS if pages else TEXT_OUTPUT_TOKENS
-        single_read = prompt_bytes + document_bytes + HEADROOM_TOKENS + per_turn + pages * TOKENS_PER_PAGE
+        is_read = bool(pages) or document_bytes is not None
+        per_turn = READ_OUTPUT_TOKENS if is_read else TEXT_OUTPUT_TOKENS
+        single_read = prompt_bytes + (document_bytes or 0) + HEADROOM_TOKENS + per_turn + pages * TOKENS_PER_PAGE
         if prompt_bytes > STDIN_BYTES:
             raise CallRejected("Claude prompt exceeds the stdin byte limit")
         if single_read >= CLAUDE_COMPACTION:
             raise CallRejected("Claude request exceeds the single-read context screen")
         size = {"stdin_bytes": prompt_bytes, "estimated_context_upper": single_read}
-        if document_bytes:
+        if document_bytes is not None:
             size["document_bytes"] = document_bytes
         return size
 

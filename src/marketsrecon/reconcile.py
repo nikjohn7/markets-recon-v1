@@ -1626,7 +1626,7 @@ def _complete_nearleaf_parser(inputs: dict) -> Callable[[str], dict[int, NearLea
 
     Every submitted cluster needs exactly one verdict and no other cluster may
     appear. A cluster's groups must partition its submitted row ids. A merge
-    group must name one of the cluster's submitted leaf labels and, when its
+    group must name the leaf of one of its member rows and, when its
     rows hold different views, a ``primary_row_id`` among its members. An
     incomplete response raises ``ValueError``, so the call's normal repair runs.
     The record names ``parse_nearleaf``: these checks only reject, and an
@@ -1646,7 +1646,7 @@ def _complete_nearleaf_parser(inputs: dict) -> Callable[[str], dict[int, NearLea
         for cluster_id, verdict in verdicts.items():
             cluster = submitted[cluster_id]
             views = {row["row_id"]: row["view"] for row in cluster["rows"]}
-            labels = {leaf["label"] for leaf in cluster["leaves"]}
+            row_leaves = {row["row_id"]: row["leaf"] for row in cluster["rows"]}
             ids = sorted(rid for group in verdict.groups for rid in group.member_row_ids)
             if ids != sorted(views):
                 raise ValueError(f"cluster {cluster_id} groups must partition its row_ids {sorted(views)}: "
@@ -1655,9 +1655,9 @@ def _complete_nearleaf_parser(inputs: dict) -> Callable[[str], dict[int, NearLea
                 members = group.member_row_ids
                 if len(members) < 2:
                     continue
-                if group.canonical_leaf not in labels:
+                if group.canonical_leaf not in {row_leaves[rid] for rid in members}:
                     raise ValueError(f"cluster {cluster_id} canonical_leaf {group.canonical_leaf!r} "
-                                     f"is not one of the cluster's leaf labels")
+                                     f"is not one of the leaves of the group's member rows")
                 if len({views[rid] for rid in members}) > 1 and group.primary_row_id not in members:
                     raise ValueError(f"cluster {cluster_id} merges different views, so primary_row_id "
                                      f"must be one of its member_row_ids {list(members)}")

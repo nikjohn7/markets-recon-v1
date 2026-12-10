@@ -829,7 +829,22 @@ def test_document_read_counts_the_document_toward_the_context_screen_only(tmp_pa
           inputs={"native_source_path": str(document.resolve())})
     size = _records(tmp_path / "records")[0]["transport"]["request_size"]
     assert size["document_bytes"] == 600_000 and size["stdin_bytes"] == len(launcher.stdin().encode())
-    assert size["estimated_context_upper"] == size["stdin_bytes"] + 600_000 + 40_000 + 128_000
+    assert size["estimated_context_upper"] == size["stdin_bytes"] + 600_000 + 40_000 + 32_000
+
+
+def test_codex_receives_the_validated_codex_home(tmp_path, home):
+    folder = tmp_path / "codex-home"
+    folder.mkdir()
+    transport, _, _ = _transport(tmp_path, home, [(codex_success(), "", 0)], environ={"CODEX_HOME": str(folder)})
+    assert transport._environment("codex", "text")["CODEX_HOME"] == str(folder)
+    assert "CODEX_HOME" not in transport._environment("claude", "text")
+
+
+def test_a_document_read_near_the_threshold_uses_the_read_reserve():
+    limit = cli_transport.CLAUDE_COMPACTION - cli_transport.HEADROOM_TOKENS - cli_transport.READ_OUTPUT_TOKENS
+    cli_transport.CliTransport._claude_size(1_000, 0, document_bytes=limit - 1_001)
+    with pytest.raises(cli_transport.CallRejected, match="context screen"):
+        cli_transport.CliTransport._claude_size(1_000, 0, document_bytes=limit - 1_000)
 
 
 def test_a_multi_megabyte_document_read_fails_the_context_screen_before_reservation(tmp_path, home):

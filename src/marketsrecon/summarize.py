@@ -660,7 +660,7 @@ def _page_source_links(markdown: str) -> list[tuple[str, str]]:
             in_sources = _strip_inline(line[3:]).lower().startswith("sources")
         elif in_sources and line.startswith(("- ", "* ")):
             link = _MD_LINK.search(line[2:].strip())
-            if link and link.group(2).strip():
+            if link:
                 links.append((link.group(1).strip(), link.group(2).strip()))
     return links
 
@@ -730,7 +730,11 @@ def verify_binder_document(
             bad_targets.append(target)
     if bad_targets:
         problems.append(f"source hyperlinks are not http(s) links: {bad_targets[:5]!r}")
-    if hyperlinks != [link for page in pages for link in _page_source_links(page)]:
+    page_links = [link for page in pages for link in _page_source_links(page)]
+    if empty := [text for text, target in page_links if not target]:
+        # The prompt lists a source with no URL as plain text, not as ``[Title]()``.
+        problems.append(f"Sources links with no destination: {empty[:5]!r}")
+    elif hyperlinks != page_links:
         problems.append("source hyperlinks differ from the pages' Sources links")
 
     if format_markdown:

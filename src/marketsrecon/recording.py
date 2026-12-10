@@ -52,11 +52,11 @@ class RecordingContext:
     input_files: tuple[Path, ...] = ()
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     visual_pdf: VisualPdfRequest | None = None
-    # A whole native document the call may read (summary digests).
-    document_read: Path | None = None
     reserve_attempt: AttemptReservation | None = field(
         default=None, repr=False, compare=False, metadata={"record": False},
     )
+    # A whole native document the call may read (summary digests).
+    document_read: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.run_id.strip() or not self.stage.strip():

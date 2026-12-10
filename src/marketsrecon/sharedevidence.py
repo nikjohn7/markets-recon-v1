@@ -578,7 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", required=True, type=Path, help="an output.csv to gate")
     parser.add_argument("--out-dir", required=True, type=Path, help="directory for the gated output + audit")
     parser.add_argument("--engine", choices=("claude", "codex"), default=DEFAULT_ENGINE)
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"model (default {DEFAULT_MODEL})")
+    parser.add_argument("--model", default=None,
+                        help=f"model (default {DEFAULT_MODEL} for codex; required for claude)")
     parser.add_argument("--effort", default=DEFAULT_EFFORT, help=f"reasoning effort (default {DEFAULT_EFFORT})")
     parser.add_argument("--no-llm", action="store_true", help="group only; every group fails closed (all kept, review)")
     parser.add_argument("--dry-run", action="store_true", help="report the groups that would be judged and stop")
@@ -589,7 +590,13 @@ def main(argv: list[str] | None = None) -> int:
     from marketsrecon.assemble import CLIENT_FAILURE_COLUMNS, OUTPUT_COLUMNS
     from marketsrecon.csvio import read_csv
 
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.model is None:
+        if args.engine == "codex":
+            args.model = DEFAULT_MODEL
+        elif not (args.dry_run or args.no_llm):
+            parser.error(f"--model is required with --engine {args.engine}")
     columns, rows = read_csv(args.output)
     if args.dry_run:
         groups = build_groups(entries_from_rows(rows))

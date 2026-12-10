@@ -1903,8 +1903,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--evidence-model",
-        default=sharedevidence.DEFAULT_MODEL,
-        help=f"model for the shared-evidence gate (default {sharedevidence.DEFAULT_MODEL})",
+        default=None,
+        help=(
+            f"model for the shared-evidence gate (default {sharedevidence.DEFAULT_MODEL} for codex; "
+            "required for claude)"
+        ),
     )
     parser.add_argument(
         "--evidence-effort",
@@ -1975,8 +1978,11 @@ def main() -> int:
         quote_visual_model, quote_visual_effort = resolve_engine_settings(
             args.quote_visual_engine, args.quote_visual_model, args.quote_visual_effort
         )
+        evidence_model_arg = args.evidence_model
+        if evidence_model_arg is None and args.evidence_engine == "codex":
+            evidence_model_arg = sharedevidence.DEFAULT_MODEL
         evidence_model, evidence_effort = resolve_engine_settings(
-            args.evidence_engine, args.evidence_model, args.evidence_effort
+            args.evidence_engine, evidence_model_arg, args.evidence_effort
         )
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

@@ -223,6 +223,11 @@ class GateRowsTest(unittest.TestCase):
 
 
 class MatrixTest(unittest.TestCase):
+    def test_claude_engine_does_not_inherit_the_codex_model(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with self.assertRaises(SystemExit):
+                sharedevidence.main(["--output", temp_dir + "/o.csv", "--out-dir", temp_dir, "--engine", "claude"])
+
     def test_defaults(self) -> None:
         self.assertEqual(("codex", "gpt-6.1-terra", "high"), (sharedevidence.DEFAULT_ENGINE, sharedevidence.DEFAULT_MODEL, sharedevidence.DEFAULT_EFFORT))
 

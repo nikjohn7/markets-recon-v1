@@ -223,3 +223,24 @@ def test_cli_makes_progress_then_stalls_is_recorded_and_stops_its_process_group(
     assert '"type":"ping"' in record["raw_stdout"]
     assert "local diagnostic" in record["raw_stderr"]
     assert record["usage"] is None
+
+
+def test_codex_model_defaults_to_the_allowlist_default_on_the_transport(tmp_path):
+    from marketsrecon.cli_transport import TransportResult
+
+    seen = []
+
+    class Runner:
+        def check_request(self, request):
+            seen.append(request.model)
+
+        def run_request(self, request):
+            completed = subprocess.CompletedProcess(request.command, 0, '{"ok": true}', "")
+            return TransportResult(completed, {"route": "text"})
+
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("synthetic\n", encoding="utf-8")
+    context = RecordingContext("synthetic", tmp_path / "records", "test")
+    llm.call_parsed(prompt_path, {}, engine="codex", model=None, effort="high",
+                    runner=Runner(), context=context, parser=lambda text: text)
+    assert seen == [llm.DEFAULT_CODEX_MODEL]

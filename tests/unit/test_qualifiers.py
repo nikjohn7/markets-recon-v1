@@ -709,6 +709,7 @@ def test_pdf_later_qualifiers_require_verbatim_evidence_on_a_requested_page(
         assert record["visual_pdf"]["pdf_path"] == str(original)
         assert record["visual_pdf"]["requested_pages"] == [page]
         assert record["configuration"]["max_repair_attempts"] == 0
+        assert {"rate_limit_retries", "rate_limit_restarts"} <= record["configuration"].keys()
         assert record["input_file_hashes"] == {str(original): sha256(pdf.read_bytes()).hexdigest()}
     [row] = data.results
     assert not data.failures

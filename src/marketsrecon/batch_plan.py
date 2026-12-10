@@ -221,6 +221,8 @@ def default_model_settings(stage: str) -> ModelSettings:
     model = parser.get_default(f"{prefix}model")
     if stage == "analyze" and engine == "codex" and model is None:
         model = run.DEFAULT_ANALYZE_CODEX_MODEL
+    if stage == "evidence" and engine == "codex" and model is None:
+        model = run.sharedevidence.DEFAULT_MODEL
     model, effort = resolve_engine_settings(engine, model, parser.get_default(f"{prefix}effort"))
     return ModelSettings(engine, model, effort)
 

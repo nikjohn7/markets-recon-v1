@@ -162,7 +162,10 @@ def _verify_model_request(
     request: GroupingRequest, notes_text: str, attempt_id: str, record: dict,
 ) -> None:
     sources = [source.engine_source() for source in request.manifest.sources]
-    configuration = {**jsonable(request.settings), "max_repair_attempts": 0}
+    configuration = {
+        **jsonable(request.settings), "max_repair_attempts": 0,
+        "rate_limit_retries": 1, "rate_limit_restarts": False,
+    }
     expected = {
         "stage": "group_resolver",
         "run_id": attempt_id,

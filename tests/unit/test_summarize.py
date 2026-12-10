@@ -430,6 +430,13 @@ def test_a_binder_with_a_non_web_source_link_fails_verification(tmp_path):
         verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
 
 
+def test_a_binder_with_a_source_link_that_has_no_destination_fails_verification(tmp_path):
+    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note]()\n"}
+    binder, directory = _bound(tmp_path, pages=pages)
+    with pytest.raises(SummarizeError, match=re.escape("Sources links with no destination: ['Beta note']")):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
 _PLAIN_MARKDOWN_PAGE = (
     "# Gamma\n\nGamma keeps `__init__` names, a lone ` mark, an unbalanced **mark and snake__case.\n\n"
     "See [the appendix](https://example.test/appendix).\n\n`### Literal heading`\n\n## Equities\n"

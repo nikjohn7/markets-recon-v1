@@ -360,11 +360,19 @@ class _PlainMarkdownRunner(SummaryRunner):
 
 
 def test_a_formatted_binder_keeps_plain_markdown_characters_and_seals(completed):
+    from docx import Document
+
     plan = _plan(completed, title="Example outlook binder")
     assert plan.settings.format_markdown
     progress = batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
                                    runner=_PlainMarkdownRunner())
     assert progress.state.outputs_ready and "binder" in progress.completed_stages
+    [binder] = progress.outputs["binder"]
+    paragraphs = [(paragraph.style.name, paragraph.text) for paragraph in Document(str(binder)).paragraphs]
+    # The code span is unwrapped; the lone backtick, the unbalanced bold mark, and the prose link stay as text.
+    kept = ("Names such as __init__ stay, a lone ` mark stays, an unbalanced **mark stays, "
+            "and a link to [the appendix](https://example.test/appendix) stays.")
+    assert paragraphs.count(("Normal", kept)) == len(RICH_FIRMS)
 
 
 class _NonWebSourceRunner(SummaryRunner):

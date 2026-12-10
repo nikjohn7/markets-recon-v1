@@ -68,8 +68,8 @@ reviewed result and regenerate or withhold summaries after material changes.
    call limit, and single-writer state.
 5. Reach models through either the subscription CLIs or a direct API,
    selectable per deployment, reusing the shared page rendering. Check the
-   account, billing, and CLI version for the chosen access route before a
-   live run.
+   account and billing for the chosen access route, and the CLI version when
+   that route is a subscription CLI, before a live run.
 6. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.

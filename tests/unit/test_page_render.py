@@ -92,6 +92,24 @@ def test_page_images_fit_the_reference_size_with_a_label_band(tmp_path):
         page_render.render_page_images(original, (1,), tmp_path)
 
 
+def test_a_narrow_page_image_is_widened_so_the_whole_label_shows(tmp_path):
+    original = synthetic_pdf(tmp_path / "source.pdf", [(40, 400, "Synthetic narrow page"), (612, 792, "Synthetic page")])
+    narrow, wide = page_render.render_page_images(original, (1, 2), tmp_path)
+
+    def label_extent(image):
+        with Image.open(image.path) as png:
+            band = png.crop((0, 0, png.width, page_render.IMAGE_LABEL_HEIGHT)).convert("L")
+            return band.point(lambda value: 255 if value < 128 else 0).getbbox()
+
+    assert narrow.width > 40 * (2_048 - 46 - 1) / 400  # wider than the page alone
+    assert narrow.width <= 2_048 and narrow.height <= 2_048
+    narrow_box, wide_box = label_extent(narrow), label_extent(wide)
+    # The label is as long on a narrow page as on a wide one (digit widths differ by a pixel or two)
+    # and fits inside the canvas.
+    assert abs((narrow_box[2] - narrow_box[0]) - (wide_box[2] - wide_box[0])) <= 4
+    assert narrow_box[2] < narrow.width
+
+
 def test_page_images_reject_more_than_five_pages_or_a_noncanonical_scope(tmp_path):
     original = synthetic_pdf(tmp_path / "source.pdf", MIXED * 2)
     with pytest.raises(page_render.PageRenderError, match="at most 5"):

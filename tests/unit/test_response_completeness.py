@@ -225,6 +225,17 @@ def _judge_nearleaf(tmp_path, runner, clusters):
                                        **KWARGS)
 
 
+def test_nearleaf_parser_checks_canonical_leaf_against_member_rows():
+    rows = [{"row_id": i, "leaf": leaf, "view": "O"} for i, leaf in enumerate(("Leaf A", "Leaf B", "Leaf C"))]
+    inputs = {"clusters": [{"cluster_id": 0, "rows": rows, "leaves": [{"label": r["leaf"]} for r in rows]}]}
+    parser = reconcile._complete_nearleaf_parser(inputs)
+    merge = {"member_row_ids": [0, 1], "relationship": "same_claim", "canonical_leaf": "Leaf C"}
+    single = {"member_row_ids": [2], "relationship": "distinct"}
+    with pytest.raises(ValueError, match="member rows"):
+        parser(_nearleaf((0, [merge, single])))
+    assert parser(_nearleaf((0, [{**merge, "canonical_leaf": "Leaf B"}, single])))[0].groups[0].canonical_leaf == "Leaf B"
+
+
 @pytest.mark.parametrize("views, incomplete, problem", [
     (("O", "O"), _nearleaf(), "missing [0]"),
     (("O", "O"), _nearleaf((0, SINGLES), (0, SINGLES)), "duplicate cluster_id"),

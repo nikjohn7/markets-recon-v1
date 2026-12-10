@@ -47,7 +47,7 @@ class RunCliMatrixTest(unittest.TestCase):
             (args.quote_visual_engine, args.quote_visual_model, args.quote_visual_effort),
         )
         self.assertEqual(
-            ("codex", "gpt-6.1-terra", "high"),
+            ("codex", None, "high"),  # resolved per engine in main()
             (args.evidence_engine, args.evidence_model, args.evidence_effort),
         )
         self.assertFalse(args.checker_context)
@@ -69,6 +69,21 @@ class RunCliMatrixTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run.main()
         self.assertEqual(("codex", "gpt-6.2-sol", "high"), (seen["engine"], seen["model"], seen["effort"]))
+        self.assertEqual(
+            ("codex", "gpt-6.1-terra", "high"),
+            (seen["evidence_engine"], seen["evidence_model"], seen["evidence_effort"]),
+        )
+
+    def test_claude_evidence_engine_does_not_inherit_the_codex_model(self) -> None:
+        from unittest.mock import patch
+        from marketsrecon import run
+
+        argv = ["run", "--sources", "sources.csv", "--run-id", "x", "--evidence-engine", "claude"]
+        with patch.object(run, "run_pipeline") as pipeline, \
+                patch.object(run, "load_sources", return_value=[]), patch("sys.argv", argv):
+            with self.assertRaises(SystemExit):
+                run.main()
+        pipeline.assert_not_called()
 
     def test_pipeline_defaults_match_the_cli_matrix(self) -> None:
         from marketsrecon import run
@@ -77,7 +92,10 @@ class RunCliMatrixTest(unittest.TestCase):
         defaults = run.run_pipeline.__kwdefaults__
         for prefix in ("checker", "arbiter", "grouper", "quote_visual", "evidence"):
             for field in ("engine", "model", "effort"):
-                self.assertEqual(getattr(args, f"{prefix}_{field}"), defaults[f"{prefix}_{field}"])
+                value = getattr(args, f"{prefix}_{field}")
+                if (prefix, field, value) == ("evidence", "model", None):
+                    value = run.sharedevidence.DEFAULT_MODEL  # main() resolves the codex default
+                self.assertEqual(value, defaults[f"{prefix}_{field}"])
         self.assertEqual(args.checker_context, defaults["checker_context"])
         self.assertEqual(not args.no_evidence_gate, defaults["evidence_gate"])
 

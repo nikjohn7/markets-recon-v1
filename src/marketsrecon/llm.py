@@ -149,9 +149,10 @@ def call(
 
     model/effort select the underlying model and its reasoning effort. Codex
     accepts any model in CODEX_MODELS (model=None → DEFAULT_CODEX_MODEL; an
-    off-list model raises); claude accepts an alias or full model name. When
-    omitted, the engine CLI's own default applies (the run CLI never omits them;
-    tests may).
+    off-list model raises); claude accepts an alias or full model name. The
+    default CLI transport requires an explicit Claude model, because it checks
+    that the reply came from that model; an omitted Claude model is accepted
+    only by an injected runner.
     """
     result = call_parsed(
         prompt_file,
@@ -248,7 +249,9 @@ def call_parsed(
             "input_file_hashes": input_file_hashes,
             "implementation_hash": version["implementation"], "code_commit": version["commit"],
             "configuration": {"engine": engine, "model": model, "effort": effort,
-                              "max_repair_attempts": max_repair_attempts},
+                              "max_repair_attempts": max_repair_attempts,
+                              "rate_limit_retries": rate_limit_retries,
+                              "rate_limit_restarts": rate_limit_restarts},
             "configuration_version": SCHEMA_VERSION,
             "parser": f"{parser.__module__}.{parser.__qualname__}",
         }
@@ -296,7 +299,8 @@ def call_parsed(
         request = None
         if transport_aware:
             request = TransportRequest(
-                engine=engine, model=model, effort=effort, command=tuple(command), prompt=prompt,
+                engine=engine, model=model or (DEFAULT_CODEX_MODEL if engine == "codex" else None),
+                effort=effort, command=tuple(command), prompt=prompt,
                 stage=context.stage, visual_pdf=context.visual_pdf, document_read=context.document_read,
                 input_file_hashes=dict(input_file_hashes), inputs=inputs,
                 memory=_memory_text(template_vars), repair=repair,
