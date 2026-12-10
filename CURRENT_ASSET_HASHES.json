@@ -1,0 +1,19 @@
+{
+  "src/marketsrecon/prompts/analyze_chunk.md": "95c0dbdf615c65cab8a3f4655139d4cea69a03a2b712f1ccc557f78e0c34e991",
+  "src/marketsrecon/prompts/analyze_qualifiers.md": "77e640c5d0add7aefe113e42dca4778d87ecb3b9635b2632bdf894992c167002",
+  "src/marketsrecon/prompts/analyze_qualifiers_task28.md": "637b3f905dd3522783fcb138f5eabb5192e940b8ac71d15ea20dd25225a28afb",
+  "src/marketsrecon/prompts/arbitrate_conflict.md": "35f0693151688e8441dab7db7caf013f35ceb4e50c14b3a8c6ac4018a6ca7439",
+  "src/marketsrecon/prompts/brain.md": "8427f22f76291ea0193f0a6a0ce275b385e0a3bf834deaadabfd8890f74a3ac6",
+  "src/marketsrecon/prompts/check_candidates.md": "b3dcaafafb18a34fa601972635a5feac8f42acac75f97141cb55fafdcfea43b0",
+  "src/marketsrecon/prompts/conventions.md": "0996d878fd396e5258a76b24a16b58af5faaa0e4bf4a129dda2779757cd746f9",
+  "src/marketsrecon/prompts/preflight_content_check.md": "2de221d5dd18d01e27c348ae4e8d1ab4663d91fdcb13bf19ea31e98780d1eebd",
+  "src/marketsrecon/prompts/reconcile_nearleaf.md": "733f5e3484ddfba9896477d8844ab0df15b0c2956a17e1787c2197096cebfd05",
+  "src/marketsrecon/prompts/reconcile_scope.md": "f31d06e22faf8770cb74f9beb7cedb777e31804da02361f7e23b24215ad0b58b",
+  "src/marketsrecon/prompts/resolve_groups.md": "ca2268a008b4f665397beb2f0b00c43e56b683eab34bc0eaf5b558928a2cc691",
+  "src/marketsrecon/prompts/select_evidence_leaf.md": "a0877adfef05916c62c379b631dc661cec21cd01c5912ab119004eb38db36c2a",
+  "src/marketsrecon/prompts/summarize_digest.md": "38cd9ec1c1a43cf372ae161a81a659ef0b535e5e0c4182445d00bd902edf7377",
+  "src/marketsrecon/prompts/summarize_firm_page.md": "b78623bb5fdac1798ce2931c1f4d825a754a7cacae1b28455ded99be3bc975e6",
+  "src/marketsrecon/prompts/verify_qualifiers_visual.md": "d5e55cb1a4a8c8fb414268063070073f2bf772e3c2da6b63b29fd2956a4fbb5c",
+  "src/marketsrecon/prompts/verify_quote_visual.md": "b2490c01c31c64e839eb9f2e7b7c9c2b2e33a736015dbffbf06d5e028b2d5458",
+  "src/marketsrecon/taxonomy/Asset Class List - Locked.csv": "473634db23795abbab6d8ed5424aa0d5bfdfe087795b3964054eb8a3d8b6b865"
+}

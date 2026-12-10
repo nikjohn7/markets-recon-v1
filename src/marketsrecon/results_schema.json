@@ -1,0 +1,1975 @@
+{
+  "$defs": {
+    "AuthoritativeResult": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_class": {
+          "type": "string"
+        },
+        "asset_class_category": {
+          "type": "string"
+        },
+        "band": {
+          "enum": [
+            "High",
+            "Medium",
+            "Low"
+          ],
+          "type": "string"
+        },
+        "basis": {
+          "enum": [
+            "stated",
+            "forecast_delta",
+            "inferred"
+          ],
+          "type": "string"
+        },
+        "call_language": {
+          "enum": [
+            "explicit_dial",
+            "explicit_stance",
+            "directional",
+            "implied",
+            "none"
+          ],
+          "type": "string"
+        },
+        "canva_groupings": {
+          "type": "string"
+        },
+        "checker_strength": {
+          "anyOf": [
+            {
+              "enum": [
+                "decisive",
+                "adequate",
+                "thin"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "confidence": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decision_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "display": {
+          "$ref": "#/$defs/ResultDisplay"
+        },
+        "evidence_origin": {
+          "enum": [
+            "markdown",
+            "pdf",
+            "both"
+          ],
+          "type": "string"
+        },
+        "firm": {
+          "type": "string"
+        },
+        "firm_key": {
+          "type": "string"
+        },
+        "horizon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lineage": {
+          "$ref": "#/$defs/Lineage"
+        },
+        "output_ordinal": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "passage_ids": {
+          "items": {
+            "pattern": "^pas_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "qualifiers": {
+          "items": {
+            "$ref": "#/$defs/ValidatedQualifier"
+          },
+          "type": "array"
+        },
+        "quote_match": {
+          "enum": [
+            "exact",
+            "normalized",
+            "subsequence",
+            "key_tokens",
+            "visual",
+            "none"
+          ],
+          "type": "string"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        },
+        "result_id": {
+          "pattern": "^res_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "result_version": {
+          "pattern": "^ver_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "review_reasons": {
+          "items": {
+            "$ref": "#/$defs/ReviewReason"
+          },
+          "type": "array"
+        },
+        "review_status": {
+          "enum": [
+            "none",
+            "review",
+            "strong_review"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub_asset_class": {
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "O",
+            "N",
+            "U",
+            "UNCERTAIN"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_class",
+        "asset_class_category",
+        "band",
+        "basis",
+        "call_language",
+        "canva_groupings",
+        "checker_strength",
+        "confidence",
+        "decision_ref",
+        "display",
+        "evidence_origin",
+        "firm",
+        "firm_key",
+        "lineage",
+        "output_ordinal",
+        "passage_ids",
+        "quote_match",
+        "resolution",
+        "result_id",
+        "result_version",
+        "review_reasons",
+        "review_status",
+        "sub_asset_class",
+        "view"
+      ],
+      "type": "object"
+    },
+    "Batch": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_id": {
+          "pattern": "^bat_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "generated_at": {
+          "pattern": "^(?:(?!0000)[0-9]{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29)T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z(?![\\s\\S])$",
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "batch_id",
+        "generated_at",
+        "label"
+      ],
+      "type": "object"
+    },
+    "Candidate": {
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "enum": [
+            "stated",
+            "forecast_delta",
+            "inferred"
+          ],
+          "type": "string"
+        },
+        "call_language": {
+          "enum": [
+            "explicit_dial",
+            "explicit_stance",
+            "directional",
+            "implied",
+            "none"
+          ],
+          "type": "string"
+        },
+        "candidate_id": {
+          "pattern": "^can_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "chunk": {
+          "$ref": "#/$defs/ChunkRef"
+        },
+        "cited_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "delta_unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "bp",
+                "pct"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delta_value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "document_version_id": {
+          "pattern": "^doc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "evidence_kind": {
+          "enum": [
+            "prose",
+            "table",
+            "visual"
+          ],
+          "type": "string"
+        },
+        "evidence_spans": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "horizon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locator_text": {
+          "type": "string"
+        },
+        "model_record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRecordRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "occurrence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "processing_id": {
+          "pattern": "^prc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "qualifiers": {
+          "items": {
+            "$ref": "#/$defs/QualifierProposal"
+          },
+          "type": "array"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "region_label": {
+          "type": "string"
+        },
+        "region_specific": {
+          "type": "boolean"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub_asset_class": {
+          "type": "string"
+        },
+        "sub_asset_raw": {
+          "type": "string"
+        },
+        "taxonomy_match": {
+          "enum": [
+            "exact",
+            "semantic",
+            "none"
+          ],
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "O",
+            "N",
+            "U",
+            "UNCERTAIN"
+          ],
+          "type": "string"
+        },
+        "visual_verifier_record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRecordRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "basis",
+        "call_language",
+        "candidate_id",
+        "chunk",
+        "cited_pages",
+        "conflict",
+        "delta_unit",
+        "delta_value",
+        "document_version_id",
+        "evidence_kind",
+        "evidence_spans",
+        "locator_text",
+        "model_record",
+        "occurrence",
+        "processing_id",
+        "reasoning",
+        "region_label",
+        "region_specific",
+        "sub_asset_class",
+        "sub_asset_raw",
+        "taxonomy_match",
+        "view",
+        "visual_verifier_record"
+      ],
+      "type": "object"
+    },
+    "CharSpan": {
+      "additionalProperties": false,
+      "properties": {
+        "end": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "end",
+        "start"
+      ],
+      "type": "object"
+    },
+    "CheckerFields": {
+      "additionalProperties": false,
+      "properties": {
+        "asset_match": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "unclear"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_strength": {
+          "anyOf": [
+            {
+              "enum": [
+                "decisive",
+                "adequate",
+                "thin"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "forward_looking": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "unclear"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model_record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRecordRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "note": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "off",
+            "confirmed",
+            "unclear",
+            "missing"
+          ],
+          "type": "string"
+        },
+        "supports_view": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "unclear"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "asset_match",
+        "evidence_strength",
+        "forward_looking",
+        "model_record",
+        "note",
+        "status",
+        "supports_view"
+      ],
+      "type": "object"
+    },
+    "ChunkRef": {
+      "additionalProperties": false,
+      "properties": {
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chunk_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "text_chars",
+            "native_pdf_pages",
+            "paired_pdf_pages"
+          ],
+          "type": "string"
+        },
+        "pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "char_end",
+        "char_start",
+        "chunk_id",
+        "kind",
+        "pages"
+      ],
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_leaf": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision_id": {
+          "pattern": "^dec_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "assembly_same_view",
+            "assembly_stated_over_implied",
+            "assembly_arbiter",
+            "assembly_unresolved",
+            "assembly_cross_leaf",
+            "assembly_shared_evidence",
+            "assembly_shared_evidence_failed",
+            "assembly_sibling_tripwire",
+            "reconcile_exact_merge",
+            "reconcile_exact_distinct",
+            "reconcile_exact_precedence",
+            "reconcile_exact_unresolved",
+            "reconcile_exact_text_resolved",
+            "reconcile_exact_text_unresolved",
+            "reconcile_exact_rule_resolved",
+            "reconcile_exact_rule_uncertain",
+            "reconcile_near_leaf_merge",
+            "reconcile_near_leaf_supersede",
+            "reconcile_near_leaf_distinct",
+            "reconcile_near_leaf_needs_human"
+          ],
+          "type": "string"
+        },
+        "lanes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/DecisionMember"
+          },
+          "type": "array"
+        },
+        "model_record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRecordRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "processing_id": {
+          "pattern": "^prc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule": {
+          "enum": [
+            "",
+            "same_view_merge",
+            "recency",
+            "basis",
+            "confidence",
+            "needs_human",
+            "verbatim_evidence",
+            "majority_view",
+            "two_row_conflict",
+            "majority_tie",
+            "recency_majority_view",
+            "recency_two_row_conflict",
+            "recency_majority_tie"
+          ],
+          "type": "string"
+        },
+        "rule_detail": {
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "ingest",
+            "extraction",
+            "validation",
+            "page_check",
+            "assembly",
+            "shared_evidence",
+            "exact_scope",
+            "near_leaf"
+          ],
+          "type": "string"
+        },
+        "token_overlap": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "",
+            "same_claim",
+            "distinct_claims",
+            "distinct",
+            "needs_human",
+            "O",
+            "N",
+            "U",
+            "cannot_tell"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonical_leaf",
+        "decision_id",
+        "kind",
+        "lanes",
+        "members",
+        "model_record",
+        "processing_id",
+        "reason",
+        "rule",
+        "rule_detail",
+        "stage",
+        "token_overlap",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "DecisionMember": {
+      "additionalProperties": false,
+      "properties": {
+        "band": {
+          "enum": [
+            "High",
+            "Medium",
+            "Low"
+          ],
+          "type": "string"
+        },
+        "basis": {
+          "enum": [
+            "stated",
+            "forecast_delta",
+            "inferred"
+          ],
+          "type": "string"
+        },
+        "call_ids": {
+          "items": {
+            "pattern": "^cal_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "confidence": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "date_display": {
+          "type": "string"
+        },
+        "firm_display": {
+          "type": "string"
+        },
+        "primary_call_id": {
+          "pattern": "^cal_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "winner",
+            "merged",
+            "superseded",
+            "challenger",
+            "arbitrated_out",
+            "kept",
+            "kept_unresolved",
+            "dropped",
+            "dropped_unresolved"
+          ],
+          "type": "string"
+        },
+        "source_display": {
+          "type": "string"
+        },
+        "sub_asset_class": {
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "O",
+            "N",
+            "U",
+            "UNCERTAIN"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "band",
+        "basis",
+        "call_ids",
+        "confidence",
+        "date_display",
+        "firm_display",
+        "primary_call_id",
+        "role",
+        "source_display",
+        "sub_asset_class",
+        "view"
+      ],
+      "type": "object"
+    },
+    "DecisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "decision_id": {
+          "pattern": "^dec_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "decisions_file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision_id",
+        "decisions_file"
+      ],
+      "type": "object"
+    },
+    "DocumentVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "date_from": {
+          "enum": [
+            "",
+            "md_text",
+            "txt_text",
+            "pdf_text",
+            "html"
+          ],
+          "type": "string"
+        },
+        "date_iso": {
+          "anyOf": [
+            {
+              "pattern": "^(?:(?!0000)[0-9]{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29)(?![\\s\\S])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "date_text": {
+          "type": "string"
+        },
+        "document_version_id": {
+          "pattern": "^doc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "firm": {
+          "type": "string"
+        },
+        "firm_key": {
+          "type": "string"
+        },
+        "flagged_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "group_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ocr_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "pdf_page_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pdf_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scrambled_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "source_id": {
+          "type": "string"
+        },
+        "source_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "source_type": {
+          "enum": [
+            "md",
+            "txt",
+            "pdf",
+            "html"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date_from",
+        "date_iso",
+        "date_text",
+        "document_version_id",
+        "firm",
+        "firm_key",
+        "flagged_pages",
+        "group_id",
+        "ocr_pages",
+        "pdf_page_count",
+        "pdf_sha256",
+        "scrambled_pages",
+        "source_id",
+        "source_sha256",
+        "source_type",
+        "title",
+        "url"
+      ],
+      "type": "object"
+    },
+    "Failure": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "pattern": "^cal_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_id": {
+          "anyOf": [
+            {
+              "pattern": "^can_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checker_strength": {
+          "anyOf": [
+            {
+              "enum": [
+                "decisive",
+                "adequate",
+                "thin"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chunk_id": {
+          "type": "string"
+        },
+        "decision_id": {
+          "anyOf": [
+            {
+              "pattern": "^dec_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "document_version_id": {
+          "anyOf": [
+            {
+              "pattern": "^doc_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_retained": {
+          "type": "boolean"
+        },
+        "failure_id": {
+          "pattern": "^fai_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "firm": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "occurrence": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "qualifiers": {
+          "items": {
+            "$ref": "#/$defs/ValidatedQualifier"
+          },
+          "type": "array"
+        },
+        "reason_code": {
+          "type": "string"
+        },
+        "rejected_qualifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualifierProposal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "related_result_id": {
+          "anyOf": [
+            {
+              "pattern": "^res_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "enum": [
+            "candidate",
+            "chunk",
+            "document"
+          ],
+          "type": "string"
+        },
+        "source_display": {
+          "type": "string"
+        },
+        "source_ref": {
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "ingest",
+            "extraction",
+            "validation",
+            "page_check",
+            "assembly",
+            "shared_evidence",
+            "exact_scope",
+            "near_leaf"
+          ],
+          "type": "string"
+        },
+        "sub_asset_class": {
+          "type": "string"
+        },
+        "view": {
+          "anyOf": [
+            {
+              "enum": [
+                "O",
+                "N",
+                "U",
+                "UNCERTAIN"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "call_id",
+        "candidate_id",
+        "checker_strength",
+        "chunk_id",
+        "decision_id",
+        "document_version_id",
+        "evidence_retained",
+        "failure_id",
+        "firm",
+        "message",
+        "occurrence",
+        "reason_code",
+        "related_result_id",
+        "scope",
+        "source_display",
+        "source_ref",
+        "stage",
+        "sub_asset_class",
+        "view"
+      ],
+      "type": "object"
+    },
+    "Lineage": {
+      "additionalProperties": false,
+      "properties": {
+        "contributing_call_ids": {
+          "items": {
+            "pattern": "^cal_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "decision_ids": {
+          "items": {
+            "pattern": "^dec_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "displaced_call_ids": {
+          "items": {
+            "pattern": "^cal_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "primary_call_id": {
+          "pattern": "^cal_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "processing_ids": {
+          "items": {
+            "pattern": "^prc_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "contributing_call_ids",
+        "decision_ids",
+        "displaced_call_ids",
+        "primary_call_id",
+        "processing_ids"
+      ],
+      "type": "object"
+    },
+    "Locator": {
+      "additionalProperties": false,
+      "properties": {
+        "char_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharSpan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cited_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "display": {
+          "type": "string"
+        },
+        "display_before_check": {
+          "type": "string"
+        },
+        "found_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "region_label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "char_span",
+        "cited_pages",
+        "display",
+        "display_before_check",
+        "found_pages",
+        "pages",
+        "region_label"
+      ],
+      "type": "object"
+    },
+    "ModelRecordRef": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "call_id"
+      ],
+      "type": "object"
+    },
+    "ModelSetting": {
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "engine": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stage": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "effort",
+        "engine",
+        "model",
+        "stage"
+      ],
+      "type": "object"
+    },
+    "Passage": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "pattern": "^cal_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "checker": {
+          "$ref": "#/$defs/CheckerFields"
+        },
+        "document_version_id": {
+          "pattern": "^doc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "evidence_key": {
+          "pattern": "^evk_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "evidence_kind": {
+          "enum": [
+            "prose",
+            "table",
+            "visual"
+          ],
+          "type": "string"
+        },
+        "evidence_origin": {
+          "enum": [
+            "markdown",
+            "pdf"
+          ],
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/Locator"
+        },
+        "match_basis": {
+          "enum": [
+            "whole_page",
+            "columns",
+            "pdf_read",
+            "unverified",
+            "ambiguous",
+            "not_found"
+          ],
+          "type": "string"
+        },
+        "page_outcome": {
+          "description": "A not_found outcome requires a PDF. Retained citations have match_basis unverified, pages equal to cited_pages, and empty found_pages. Uncited and legacy removed-page passages have match_basis not_found and empty pages and found_pages.",
+          "enum": [
+            "confirmed",
+            "corrected",
+            "added",
+            "ambiguous",
+            "not_found",
+            "pdf_read",
+            "no_pdf",
+            "not_checked"
+          ],
+          "type": "string"
+        },
+        "passage_id": {
+          "pattern": "^pas_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "quote_match": {
+          "enum": [
+            "exact",
+            "normalized",
+            "subsequence",
+            "key_tokens",
+            "visual",
+            "none"
+          ],
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "source_title": {
+          "type": "string"
+        },
+        "spans": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "call_id",
+        "checker",
+        "document_version_id",
+        "evidence_key",
+        "evidence_kind",
+        "evidence_origin",
+        "locator",
+        "match_basis",
+        "page_outcome",
+        "passage_id",
+        "quote_match",
+        "reasoning",
+        "source_title",
+        "spans"
+      ],
+      "type": "object"
+    },
+    "ProcessingRef": {
+      "additionalProperties": false,
+      "else": {
+        "properties": {
+          "text_layout": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "stage": {
+            "enum": [
+              "extraction"
+            ]
+          }
+        }
+      },
+      "properties": {
+        "code_commit": {
+          "type": "string"
+        },
+        "implementation_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "model_settings": {
+          "items": {
+            "$ref": "#/$defs/ModelSetting"
+          },
+          "type": "array"
+        },
+        "processing_id": {
+          "pattern": "^prc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "prompt_sha256": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "stage": {
+          "enum": [
+            "ingest",
+            "extraction",
+            "validation",
+            "page_check",
+            "assembly",
+            "shared_evidence",
+            "exact_scope",
+            "near_leaf"
+          ],
+          "type": "string"
+        },
+        "taxonomy_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "text_layout": {
+          "anyOf": [
+            {
+              "enum": [
+                "fixed_width",
+                "paragraph",
+                "whole_document"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "working_tree_clean": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "code_commit",
+        "implementation_sha256",
+        "model_settings",
+        "processing_id",
+        "prompt_sha256",
+        "stage",
+        "taxonomy_sha256",
+        "working_tree_clean"
+      ],
+      "type": "object"
+    },
+    "QualifierProposal": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "quote": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "quote"
+      ],
+      "type": "object"
+    },
+    "Resolution": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "resolved",
+            "unresolved"
+          ],
+          "type": "string"
+        },
+        "unresolved_decision_ids": {
+          "items": {
+            "pattern": "^dec_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "unresolved_decision_ids"
+      ],
+      "type": "object"
+    },
+    "ResultDisplay": {
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "full_commentary": {
+          "type": "string"
+        },
+        "locator": {
+          "type": "string"
+        },
+        "reasoning": {
+          "type": "string"
+        },
+        "reviewer_notes": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "verbatim_evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "full_commentary",
+        "locator",
+        "reasoning",
+        "reviewer_notes",
+        "source",
+        "url",
+        "verbatim_evidence"
+      ],
+      "type": "object"
+    },
+    "ResultsFile": {
+      "additionalProperties": false,
+      "properties": {
+        "batch": {
+          "$ref": "#/$defs/Batch"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/Candidate"
+          },
+          "type": "array"
+        },
+        "content_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/Decision"
+          },
+          "type": "array"
+        },
+        "documents": {
+          "items": {
+            "$ref": "#/$defs/DocumentVersion"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "items": {
+            "$ref": "#/$defs/Failure"
+          },
+          "type": "array"
+        },
+        "id_scheme": {
+          "enum": [
+            "content-sha256-v1"
+          ],
+          "type": "string"
+        },
+        "passages": {
+          "items": {
+            "$ref": "#/$defs/Passage"
+          },
+          "type": "array"
+        },
+        "processing": {
+          "items": {
+            "$ref": "#/$defs/ProcessingRef"
+          },
+          "type": "array"
+        },
+        "results": {
+          "items": {
+            "$ref": "#/$defs/AuthoritativeResult"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "enum": [
+            "1.0"
+          ],
+          "type": "string"
+        },
+        "validated_calls": {
+          "items": {
+            "$ref": "#/$defs/ValidatedCall"
+          },
+          "type": "array"
+        },
+        "validated_qualifiers": {
+          "items": {
+            "$ref": "#/$defs/ValidatedQualifier"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "batch",
+        "candidates",
+        "content_sha256",
+        "decisions",
+        "documents",
+        "failures",
+        "id_scheme",
+        "passages",
+        "processing",
+        "results",
+        "schema_version",
+        "validated_calls"
+      ],
+      "type": "object"
+    },
+    "ReviewReason": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "decision_id": {
+          "anyOf": [
+            {
+              "pattern": "^dec_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "display_text": {
+          "type": "string"
+        },
+        "passage_id": {
+          "anyOf": [
+            {
+              "pattern": "^pas_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "enum": [
+            "result",
+            "passage"
+          ],
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "review",
+            "strong_review"
+          ],
+          "type": "string"
+        },
+        "stage": {
+          "enum": [
+            "ingest",
+            "extraction",
+            "validation",
+            "page_check",
+            "assembly",
+            "shared_evidence",
+            "exact_scope",
+            "near_leaf"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "decision_id",
+        "display_text",
+        "passage_id",
+        "scope",
+        "severity",
+        "stage"
+      ],
+      "type": "object"
+    },
+    "ValidatedCall": {
+      "additionalProperties": false,
+      "properties": {
+        "band": {
+          "enum": [
+            "High",
+            "Medium",
+            "Low"
+          ],
+          "type": "string"
+        },
+        "call_id": {
+          "pattern": "^cal_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "candidate_id": {
+          "pattern": "^can_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "confidence": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "effective_call_language": {
+          "enum": [
+            "explicit_dial",
+            "explicit_stance",
+            "directional",
+            "implied",
+            "none"
+          ],
+          "type": "string"
+        },
+        "evidence_degraded": {
+          "type": "boolean"
+        },
+        "passage_id": {
+          "pattern": "^pas_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "processing_id": {
+          "pattern": "^prc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "read_quality_ok": {
+          "type": "boolean"
+        },
+        "review_policy": {
+          "anyOf": [
+            {
+              "enum": [
+                "checker_doubt"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review_status": {
+          "enum": [
+            "none",
+            "review",
+            "strong_review"
+          ],
+          "type": "string"
+        },
+        "score_caps": {
+          "items": {
+            "enum": [
+              "degraded_evidence",
+              "visual_unconfirmed",
+              "forecast_delta",
+              "inferred",
+              "checker_unconfirmed",
+              "checker_thin"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "visual_unverified_by_text": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "band",
+        "call_id",
+        "candidate_id",
+        "confidence",
+        "effective_call_language",
+        "evidence_degraded",
+        "passage_id",
+        "processing_id",
+        "read_quality_ok",
+        "review_status",
+        "score_caps",
+        "visual_unverified_by_text"
+      ],
+      "type": "object"
+    },
+    "ValidatedQualifier": {
+      "additionalProperties": false,
+      "properties": {
+        "attachment_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_independently_checked"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate_cited_pages": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "char_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CharSpan"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "chunk": {
+          "$ref": "#/$defs/ChunkRef"
+        },
+        "document_version_id": {
+          "pattern": "^doc_[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "evidence_origin": {
+          "enum": [
+            "markdown",
+            "pdf"
+          ],
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quote": {
+          "type": "string"
+        },
+        "sub_asset_class": {
+          "type": "string"
+        },
+        "target_candidate_id": {
+          "anyOf": [
+            {
+              "pattern": "^can_[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verification_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "text_verified",
+                "visual_verified",
+                "not_verified",
+                "not_independently_checked"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "view": {
+          "enum": [
+            "O",
+            "N",
+            "U",
+            "UNCERTAIN"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "chunk",
+        "document_version_id",
+        "evidence_origin",
+        "kind",
+        "quote",
+        "sub_asset_class",
+        "view"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "marketsrecon/results_schema.json",
+  "$ref": "#/$defs/ResultsFile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Markets Recon authoritative results"
+}

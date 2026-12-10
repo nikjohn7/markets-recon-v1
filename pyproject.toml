@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "marketsrecon"
+version = "0.1.0"
+description = "Markets Recon document extraction engine"
+requires-python = ">=3.11,<3.12"
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.1.1",
+    "iniconfig==2.3.0",
+    "packaging==26.2",
+    "pluggy==1.6.0",
+    "Pygments==2.20.0",
+    "playwright==1.61.0",
+    "greenlet==3.5.3",
+    "pyee==13.0.1",
+]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["marketsrecon"]
+namespaces = false
+
+[tool.setuptools.package-data]
+marketsrecon = ["prompts/*.md", "taxonomy/*.csv", "results_schema.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+addopts = "-ra"
