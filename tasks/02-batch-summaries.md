@@ -1,6 +1,7 @@
 # Task 02 - Batch summaries and binder
 
-Status: Ready for offline implementation.
+Status: Complete. Implemented and independently reviewed. Synthetic acceptance
+passed.
 
 ## Implementation prompt
 
@@ -130,3 +131,74 @@ results-version changes, and readiness. Confirm no summary stage writes into
 sealed batch artifacts. Verify that tests use fake runners and that summary
 prompts and defaults are unchanged. Report specific findings, then verify their
 resolution before integration.
+
+## Verification
+
+Ran the acceptance commands from the repository root on 2026-12-11.
+
+| Command | Outcome |
+| --- | --- |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,344 passed and 661 subtests passed, with zero failures or skips. |
+| `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 61 provenance inputs, and the absence of deferred modules. |
+
+The synthetic acceptance batch has six sources over three firms: two
+separate sources from one firm with conflicting views on the same leaf, a
+two-source companion group, a source without allocation calls, and a source
+that fails explicitly. It completed through the batch service as partially
+failed with outputs ready. Summary plans then digested the five included
+sources and wrote three firm pages and the binder with injected fake runners.
+The runs made zero extraction, reconciliation, or export calls. The batch
+call ledger and every batch file outside the summary store stayed unchanged,
+and every sealed unit and the batch publication still verified. Each digest,
+firm-page sidecar, and stage receipt records the validated results
+`content_sha256` frozen in the plan. Every included source keeps its own
+digest provenance report. Each firm page lists the source links for its
+firm's included sources, and the binder carries every included source link
+and no link for the failed source.
+
+The recovery checks covered each stage selection, refusal of a summary plan
+for an incomplete batch, and mutual exclusion in both directions while a
+real run was in progress. Runs interrupted in a digest, in a firm page, and
+at binding resumed by reusing verified work, with no new calls for finished
+items. A removed unit work folder failed the digest stage explicitly without
+reading from the invocation directory. At binding, an invalid results edit
+that kept the recorded content hash, a valid replacement with a new content
+version, a changed firm page, and a missing firm page with its receipt each
+withheld the binder and left outputs unready. Extra Markdown pages were
+excluded from the binder's inputs. Missing or mismatched authorization and
+an exhausted call limit stopped dispatch at start and after resume. After
+the plan builder's defaults changed, start and resume used the recorded
+settings. The documented `summary plan`, `summary start`, `summary status`,
+and `summary resume` commands ran as written from outside the job directory.
+
+Two independent reviews traced plan creation, authorization, interruption,
+resume, concurrent runs, results-version changes, readiness, sealed-artifact
+isolation, engine contracts, tests, and the handoff rules. Their fixes:
+
+- A stop during or after sealing a receipt leaves the attempt running, so
+  resume reuses the sealed item.
+- An attempt's model calls are verified from its own model records folder
+  only, so source and firm names starting with `attempt-` work.
+- Summary errors name summary records and artifacts while batch messages are
+  unchanged, and an unknown summary ID reports that no summary plan exists.
+- Smaller fixes: status tolerates reservations made by a running writer, a
+  digest call rechecks the unit work folder after the call, re-planning
+  completes a plan creation stopped before its state was written, the busy
+  refusal names what holds the batch, and the README wording matches.
+
+Both reviewers verified the fixes before integration.
+
+## Open decisions
+
+- The private engine parity check described in the product plan was not run
+  for this task. Engine stage code, prompts, and model defaults are
+  unchanged. The maintainer decides whether to run it.
+- Live summary runs need their own owner authorization and were not
+  exercised.
+- Summary outputs stay in the summary store and status lists their paths.
+  The app worker still needs to decide how outputs are delivered.
+- Frozen code hashes cover all package code. An unfinished summary plan made
+  before a code upgrade must be finished first or planned again.
+- After the authoritative results change, a new summary plan needs a batch
+  whose results verify against its publication again. This ties into the
+  later analyst-overlay results versions.
