@@ -49,7 +49,7 @@ and the message for any policy violations the patterns miss.
 
 ```sh
 handoff_paths='(^|[^[:alnum:]_./$~}-])(/(Users|home|root|tmp|private|var|mnt|media|Volumes|run/(media|user)|workspaces?|opt|srv|etc)(/|[^[:alnum:]_.-]|$)|[[:alpha:]]:[/\\]|~[[:alnum:]_.-]*/|\\\\)|file://'
-handoff_refs='(^|[^[:alnum:]_])task[[:space:]]*[0-9]+([^[:alnum:]_]|$)|client[[:space:]]+decision[[:space:]]+[0-9]+'
+handoff_refs='(^|[^[:alnum:]_])(task[[:space:]]*[0-9]+|client[[:space:]]+decision)([^[:alnum:]_]|$)'
 handoff_credit='co-authored-by:|generated[[:space:]]+(with|by|using)([[:space:]]|$)|AI[-[:space:]](assisted|generated)'
 handoff_tools='ChatGPT|Claude|Codex|Copilot|Cursor|Gemini|OpenAI|Anthropic'
 handoff_tool_credit="((written|authored|built|made|created|assisted|powered)[[:space:]]+(with|by|using)|authors?[[:space:]]*:).*($handoff_tools)"
