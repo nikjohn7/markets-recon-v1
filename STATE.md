@@ -18,6 +18,7 @@ available.
 
 ## Recent Changes
 
+- 2026-12-11: Specified the [production defaults and model transport](tasks/03-production-defaults.md) brief: the reviewed production profile as the batch service default, a page-aware model transport, and model-assisted near-leaf reconciliation under the plan's authorization.
 - 2026-12-11: Completed batch summaries and binder. Summary plans bind to a completed batch, digest each included source from its verified unit, and write firm pages and a binder built only from verified pages. Summary runs and batch processing exclude each other. Independent review fixes cover recovery of sealed items, summary error wording, and checked paths when naming running summaries. 1,348 tests pass.
 - 2026-12-10: Specified the [batch summaries and binder](tasks/02-batch-summaries.md) brief: a separately authorized follow-on summary run over a completed batch, with its own records area so sealed batch checkpoints stay verifiable.
 - 2026-12-10: Added the resumable batch service and operator CLI. Verified a 105-source synthetic batch against the standalone engine and checked interruption recovery, authorization, and publication. The private engine parity check passed (24 passed, 0 failed). An interrupt during output parsing now keeps the attempt record and completes its reservation.
@@ -27,8 +28,8 @@ available.
 
 ## Next / Open
 
-The [batch summaries and binder](tasks/02-batch-summaries.md) brief is
-complete; its open items are recorded in that brief. Next is connecting the
-shared service to the app worker and an approved production model adapter,
-then the dashboard. Provider, deployment, and analyst workflow decisions
+The [production defaults and model transport](tasks/03-production-defaults.md)
+brief is active. Next are parallel processing units within one job and model
+access through either the subscription CLIs or a direct API, then the app
+worker and dashboard. Provider, deployment, and analyst workflow decisions
 remain open in the [product plan](PRODUCT_PLAN.md).

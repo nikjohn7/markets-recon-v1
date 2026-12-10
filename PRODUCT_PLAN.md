@@ -59,19 +59,28 @@ reviewed result and regenerate or withhold summaries after material changes.
    separately authorized follow-on summary run that produces digests, firm
    pages, and the binder from the verified results of a batch that completed
    or partially failed with its outputs ready, without repeating extraction.
-3. Connect the shared service to the app worker and an approved production
+3. [Production defaults and model transport](tasks/03-production-defaults.md).
+   Make the reviewed production profile the batch service default, with a
+   model transport that reads PDF pages as the profile requires and
+   model-assisted near-leaf reconciliation under the plan's authorization.
+4. Process independent units of one job in parallel with bounded
+   concurrency. Units share the job's authorization, call limit, and
+   single-writer state.
+5. Reach models through either the subscription CLIs or a direct API,
+   selectable per deployment, reusing the shared page rendering.
+6. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.
-4. Build the dashboard workflow from input through evidence review and export.
+7. Build the dashboard workflow from input through evidence review and export.
    Confirm analyst actions and how analysts group their work before completing
    the review interface.
-5. Validate a packaged deployment, data access, retention, and recovery in the
+8. Validate a packaged deployment, data access, retention, and recovery in the
    agreed client environment.
 
 Provider choice, authentication, hosting, repository ownership, access and
 retention, expected workload, and analyst review actions still need owner or
-client decisions. Tasks 01 and 02 use the current engine interface with fake
-runners for their acceptance checks.
+client decisions. Tasks 01 through 03 use the current engine interface with
+fake runners for their acceptance checks.
 
 ## Maintainer verification
 
