@@ -425,9 +425,16 @@ def _running_summaries(job_root: Path) -> list[str]:
     or follows anything outside the job directory.
     """
     try:
-        names = sorted(entry.name for entry in (job_root / "summaries").iterdir())
+        # O_NOFOLLOW refuses a linked summaries folder before it is listed.
+        descriptor = os.open(job_root / "summaries", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return []
+    try:
+        names = sorted(os.listdir(descriptor))
+    except OSError:
+        return []
+    finally:
+        os.close(descriptor)
     running = []
     for name in names:
         try:

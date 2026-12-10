@@ -190,9 +190,10 @@ isolation, engine contracts, tests, and the handoff rules. Their fixes:
 
 Both reviewers verified the fixes before integration. A later pull request
 review led to one more fix: when batch processing is refused, naming the
-running summary runs uses the summary store's checked paths. A linked or
-unreadable summary entry is skipped without opening or creating anything
-outside the job directory, so the refusal stays a busy refusal.
+running summary runs uses the summary store's checked paths. A linked
+summaries folder is not listed, and a linked or unreadable summary entry is
+skipped without opening or creating anything outside the job directory, so
+the refusal stays a busy refusal.
 
 ## Open decisions
 

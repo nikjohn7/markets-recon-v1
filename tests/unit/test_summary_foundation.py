@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from marketsrecon import batch, llm, summarize
+from marketsrecon import batch, llm, summarize, summary_store
 from marketsrecon import results as rc
 from marketsrecon.batch_dispatch import DispatchError
 from marketsrecon.batch_plan import BatchError, ModelSettings, engine_hashes
@@ -413,12 +413,17 @@ def test_running_summaries_ignores_unsafe_entries_without_creating_files(complet
     assert not (summaries / "no-lock" / ".writer.lock").exists()
 
 
-def test_running_summaries_handles_a_linked_or_missing_summaries_directory(completed, tmp_path):
+def test_running_summaries_handles_a_linked_or_missing_summaries_directory(completed, tmp_path, monkeypatch):
     assert _running_summaries(completed.job_dir) == []
     real = tmp_path / "real-summaries"
     (real / "first").mkdir(parents=True)
     (real / "first" / ".writer.lock").write_text("")
     (completed.job_dir / "summaries").symlink_to(real, target_is_directory=True)
+
+    def store(job_root, name):
+        raise AssertionError(f"entry listed through a linked summaries folder: {name}")
+
+    monkeypatch.setattr(summary_store, "SummaryStore", store)
     with (real / "first" / ".writer.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert _running_summaries(completed.job_dir) == []
