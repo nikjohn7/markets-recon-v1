@@ -52,7 +52,8 @@ from marketsrecon.normalize import leaf_key, leaf_tokens, normalize_firm, token_
 from marketsrecon.taxonomy import Taxonomy, UnknownTaxonomyLabel, load_taxonomy
 
 if TYPE_CHECKING:
-    from marketsrecon.results import ValidatedQualifier
+    from marketsrecon.results import CallId, Decision, Failure, ValidatedQualifier
+    from marketsrecon.source_records import SourceRecords
 
 from marketsrecon.resources import PROMPTS_DIR
 RECONCILE_SCOPE_PROMPT = PROMPTS_DIR / "reconcile_scope.md"
@@ -715,6 +716,7 @@ class ReconcileResult:
     results_tracker: object | None = None
     tracked_rows: list | None = None
     projection_taxonomy: Taxonomy | None = None
+    source_order: tuple[str, ...] | None = None
 
 
 def _conflicting_views(members: list[Row]) -> bool:
@@ -971,6 +973,123 @@ def _audit_rows(decisions: list[KeyDecision]) -> list[dict[str, str]]:
     return rows
 
 
+_GROUP_SELECTION_KINDS = frozenset({
+    "assembly_same_view", "assembly_stated_over_implied", "assembly_arbiter", "assembly_unresolved",
+})
+
+
+def _ordered_source_audit(
+    sources: list[SourceRecords],
+    source_positions: dict[str, int],
+    call_positions: dict[CallId, int],
+    call_sources: dict[CallId, int],
+) -> tuple[tuple[Decision, ...], tuple[Failure, ...]]:
+    """Interleave each phase's audit in the order the engine emits it."""
+    decisions = {decision.decision_id: decision for source in sources for decision in source.decisions}
+    failures = [failure for source in sources for failure in source.failures]
+    selection_positions = call_positions.copy()
+    for decision in decisions.values():
+        if decision.kind in _GROUP_SELECTION_KINDS:
+            members = [call_id for member in decision.members for call_id in member.call_ids]
+            first = min(call_positions[call_id] for call_id in members)
+            selection_positions.update(dict.fromkeys(members, first))
+
+    # The shared-evidence gate groups by the document of each surviving
+    # selection, ordered by where that document's first selection appeared.
+    shared_calls = [link.primary_call_id for source in sources for link in source.rows]
+    shared_calls.extend(failure.call_id for failure in failures
+                        if failure.stage == "shared_evidence" and failure.call_id is not None)
+    shared_positions = {}
+    for call_id in shared_calls:
+        position = call_sources[call_id]
+        order = selection_positions[call_id]
+        shared_positions[position] = min(shared_positions.get(position, order), order)
+
+    def decision_order(decision: Decision) -> tuple[int, int, int]:
+        first_call = decision.members[0].primary_call_id
+        first_selection = selection_positions[first_call]
+        # Group decisions have the group's position even if their first member
+        # lists a later winner. Later phases list members in selection order.
+        if decision.kind in _GROUP_SELECTION_KINDS:
+            return 0, first_selection, 0
+        if decision.kind == "assembly_cross_leaf":
+            return 1, first_selection, 0
+        if decision.stage == "shared_evidence":
+            return 2, shared_positions[call_sources[first_call]], first_selection
+        if decision.kind == "assembly_sibling_tripwire":
+            return 3, first_selection, 0
+        raise ReconcileError(f"Unexpected source decision kind: {decision.kind}")
+
+    def failure_order(failure: Failure) -> tuple[int, int]:
+        position = source_positions[failure.source_ref]
+        if failure.stage == "validation" and failure.scope == "candidate":
+            return 0, position
+        if failure.stage == "assembly" and failure.scope == "candidate":
+            decision = decisions.get(failure.decision_id)
+            phase = 2 if decision is not None and decision.kind == "assembly_cross_leaf" else 1
+            return phase, selection_positions.get(failure.call_id, position)
+        if failure.stage == "shared_evidence":
+            return 3, shared_positions[position]
+        if failure.stage == "assembly":
+            return 4, position
+        # The engine appends source and chunk failures after assembly.
+        return 5, position
+
+    return tuple(sorted(decisions.values(), key=decision_order)), tuple(sorted(failures, key=failure_order))
+
+
+def _ordered_source_inputs(
+    rows: list[Row], sources: list[SourceRecords], source_order: tuple[str, ...],
+) -> tuple[list[Row], list[SourceRecords]]:
+    """Interleave verified unit outputs in source processing order."""
+    from marketsrecon.source_records import SourceRecords
+
+    positions = {source_id: index for index, source_id in enumerate(source_order)}
+    if len(positions) != len(source_order):
+        raise ReconcileError("Source order contains duplicate identities")
+    documents = sorted(
+        (document for source in sources for document in source.documents),
+        key=lambda document: positions[document.source_id],
+    )
+    document_positions = {document.document_version_id: positions[document.source_id] for document in documents}
+    candidates = sorted(
+        (candidate for source in sources for candidate in source.candidates),
+        key=lambda candidate: document_positions[candidate.document_version_id],
+    )
+    candidate_positions = {candidate.candidate_id: index for index, candidate in enumerate(candidates)}
+    calls = sorted(
+        (call for source in sources for call in source.validated_calls),
+        key=lambda call: candidate_positions[call.candidate_id],
+    )
+    call_positions = {call.call_id: index for index, call in enumerate(calls)}
+    links = [link for source in sources for link in source.rows]
+    # Assembly gives each group and leaf the position of its first eligible
+    # call. The winner may come from a later companion or displace that call.
+    paired = sorted(zip(rows, links, strict=True), key=lambda pair: min(
+        call_positions[call_id] for call_id in (
+            *pair[1].contributing_call_ids, *pair[1].displaced_call_ids,
+        )
+    ))
+    ordered_rows = [row for row, _ in paired]
+    ordered_links = tuple(link for _, link in paired)
+    passages = {passage.call_id: passage for source in sources for passage in source.passages}
+    audit_order = dict.fromkeys(call_id for link in ordered_links for call_id in link.contributing_call_ids
+                                if passages[call_id].page_outcome != "not_checked")
+    passage_order = dict.fromkeys((*audit_order, *call_positions))
+    call_sources = {
+        call.call_id: document_positions[candidates[candidate_positions[call.candidate_id]].document_version_id]
+        for call in calls
+    }
+    decisions, failures = _ordered_source_audit(sources, positions, call_positions, call_sources)
+    records = SourceRecords(
+        tuple(item for source in sources for item in source.processing),
+        tuple(documents), tuple(candidates), tuple(calls), tuple(passages[call_id] for call_id in passage_order),
+        decisions, failures, ordered_links,
+        tuple(item for source in sources for item in source.validated_qualifiers),
+    )
+    return ordered_rows, [records]
+
+
 def run_reconcile(
     paths: list[Path],
     *,
@@ -983,6 +1102,7 @@ def run_reconcile(
     near_leaf: bool = False,
     taxonomy: Taxonomy | None = None,
     qualifier_experiment: bool = False,
+    source_order: tuple[str, ...] | None = None,
     _recorded_scope: bool = False,
 ) -> ReconcileResult:
     """Merge exact-leaf calls, then optionally reconcile related leaves."""
@@ -995,7 +1115,8 @@ def run_reconcile(
         upstream_lineage=tuple(dict.fromkeys((*context.upstream_lineage, *(str(p) for p in paths)))),
     )
     captured = provenance.capture_stage(paths)
-    rows = load_rows(paths)
+    input_rows = [_read_rows(path) for path in paths]
+    rows = [row for output in input_rows for row in output]
     # The sidecar carries source decisions and call identities without changing
     # the CSV or the model-visible input. Saved legacy outputs have no sidecar.
     from marketsrecon.source_records import parse_source_records
@@ -1009,15 +1130,22 @@ def run_reconcile(
             raise ReconcileError("source records are missing for a structured source run")
     if qualifier_experiment and not any(path.exists() for path in sidecars):
         raise ReconcileError("qualifier experiment requires source records for all inputs")
+    if source_order is not None and (not sidecars or not all(path.is_file() for path in sidecars)):
+        raise ReconcileError("source ordering requires source records for all inputs")
     if any(path.exists() for path in sidecars):
         if not all(path.is_file() for path in sidecars):
             raise ReconcileError("source records are missing for one or more inputs")
         from marketsrecon import results as rc
         from marketsrecon.result_producer import Tracker, Tracked, processing_ref
         sources = [parse_source_records(path.read_text(encoding="utf-8")) for path in sidecars]
-        links = [link for source in sources for link in source.rows]
-        if len(links) != len(rows):
+        if any(len(source.rows) != len(output) for source, output in zip(sources, input_rows, strict=True)):
             raise ReconcileError("source record row count does not match input CSVs")
+        if source_order is not None:
+            try:
+                rows, sources = _ordered_source_inputs(rows, sources, source_order)
+            except (KeyError, ValueError) as exc:
+                raise ReconcileError("cannot order structured inputs by the source manifest") from exc
+        links = [link for source in sources for link in source.rows]
         exact_prompt = RECONCILE_SCOPE_PROMPT.name if _recorded_scope else None
         tracker = Tracker(sources, processing_ref(captured, engine, model, effort, near_leaf, exact_prompt=exact_prompt),
                           qualifier_experiment=qualifier_experiment)
@@ -1160,6 +1288,7 @@ def run_reconcile(
         recording_context=context, stage_provenance=captured,
         results_tracker=tracker, tracked_rows=output_tracks if tracker is not None else None,
         projection_taxonomy=(tax if near_leaf else None),
+        source_order=source_order,
         output_rows=output_rows,
         audit_rows=_audit_rows(audit_decisions),
         failures=failures,
@@ -2171,7 +2300,8 @@ def render_summary(result: ReconcileResult, paths: list[Path]) -> str:
 
 
 def write_outputs(
-    result: ReconcileResult, out_dir: Path, paths: list[Path], *, generated_at: str | None = None,
+    result: ReconcileResult, out_dir: Path, paths: list[Path], *,
+    generated_at: str | None = None, include_client_export: bool = True,
 ) -> dict[str, Path]:
     """Write output.csv, reconcile-audit.csv, reconcile-summary.md, and the
     reconcile failure rows (client-shaped, for inspection / combine)."""
@@ -2194,9 +2324,10 @@ def write_outputs(
         output = result_projection.output_rows(records)
         audit = result_projection.exact_audit_rows(records)
         all_failure_rows, reconcile_failures = result_projection.failure_client_rows(records)
-        comparisons = [("output", result.output_rows, output, OUTPUT_COLUMNS),
-                       ("exact audit", result.audit_rows, audit, AUDIT_COLUMNS),
-                       ("reconcile failures", [f.client_row() for f in result.failures], reconcile_failures, CLIENT_FAILURE_COLUMNS)]
+        comparisons = [("output", result.output_rows, output, OUTPUT_COLUMNS, True),
+                       ("exact audit", result.audit_rows, audit, AUDIT_COLUMNS, True),
+                       ("reconcile failures", [f.client_row() for f in result.failures],
+                        reconcile_failures, CLIENT_FAILURE_COLUMNS, True)]
         from marketsrecon.assemble import FAILURE_COLUMNS
         from marketsrecon.pagecheck import AUDIT_COLUMNS as PAGECHECK_COLUMNS
         for filename, renderer, columns, label in (
@@ -2206,17 +2337,17 @@ def write_outputs(
             present = [path.parent / filename for path in paths if (path.parent / filename).is_file()]
             if present:
                 legacy = [row for path in present for row in read_csv(path, spreadsheet_escaped=True)[1]]
-                comparisons.append((label, legacy, renderer(records), columns))
+                comparisons.append((label, legacy, renderer(records), columns, result.source_order is None))
         if result.near_leaf is not None:
             near_audit = result_projection.near_leaf_audit_rows(records)
             coverage = result_projection.coverage_rows(records, result.projection_taxonomy or load_taxonomy())
-            comparisons.append(("near-leaf audit", result.near_leaf.audit_rows, near_audit, NEARLEAF_AUDIT_COLUMNS))
-            comparisons.append(("coverage advisory", result.near_leaf.coverage_rows, coverage, COVERAGE_COLUMNS))
-        for name, legacy, projected, columns in comparisons:
-            if len(legacy) != len(projected) or any(
-                clean_cell(a.get(col, "")) != clean_cell(b.get(col, ""))
-                for a, b in zip(legacy, projected) for col in columns
-            ):
+            comparisons.append(("near-leaf audit", result.near_leaf.audit_rows, near_audit, NEARLEAF_AUDIT_COLUMNS, True))
+            comparisons.append(("coverage advisory", result.near_leaf.coverage_rows, coverage, COVERAGE_COLUMNS, True))
+        for name, legacy, projected, columns, same_order in comparisons:
+            legacy_values = [tuple(clean_cell(row.get(col, "")) for col in columns) for row in legacy]
+            projected_values = [tuple(clean_cell(row.get(col, "")) for col in columns) for row in projected]
+            matches = legacy_values == projected_values if same_order else Counter(legacy_values) == Counter(projected_values)
+            if not matches:
                 raise ReconcileError(f"authoritative {name} projection differs from legacy output")
         # Publish only validated, fully projected records. An interrupted write
         # cannot expose a partial results file.
@@ -2257,12 +2388,13 @@ def write_outputs(
         spreadsheet_safe=True,
     )
 
-    from marketsrecon.export import export, write_client_files
+    if include_client_export:
+        from marketsrecon.export import export, write_client_files
 
-    if result.results_tracker is not None:
-        export(projected_artifacts["results"], out_dir)
-    else:
-        write_client_files(out_dir, result.output_rows, all_failure_rows)
+        if result.results_tracker is not None:
+            export(projected_artifacts["results"], out_dir)
+        else:
+            write_client_files(out_dir, result.output_rows, all_failure_rows)
 
     written = {
         **projected_artifacts,

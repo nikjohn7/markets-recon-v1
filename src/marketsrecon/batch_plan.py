@@ -1,0 +1,432 @@
+"""Ordered batch inputs, resolved engine settings, and frozen execution plans."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+from dataclasses import dataclass
+from pathlib import Path
+
+from marketsrecon import ingest, provenance, run
+from marketsrecon.engine_settings import resolve_engine_settings
+from marketsrecon.llm import ENGINE_CONFIGS
+from marketsrecon.recording import content_hash
+from marketsrecon.resources import PACKAGE_ROOT
+
+
+PLAN_VERSION = 1
+DEFAULT_OUTPUTS = ("reconcile", "export")
+MODEL_STAGES = ("analyze", "checker", "arbiter", "quote_visual", "evidence")
+
+
+class BatchError(RuntimeError):
+    """A batch input, persisted record, or execution requirement failed."""
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenFile:
+    path: Path
+    sha256: str
+    size: int
+
+    @classmethod
+    def capture(cls, path: str | Path) -> FrozenFile:
+        try:
+            resolved = Path(path).resolve(strict=True)
+            if not resolved.is_file():
+                raise ValueError("input is not a regular file")
+            return cls(resolved, file_sha256(resolved), resolved.stat().st_size)
+        except (OSError, ValueError) as exc:
+            raise BatchError(f"Cannot capture input file {path}") from exc
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> FrozenFile:
+        return cls(Path(payload["path"]), payload["sha256"], payload["size"])
+
+    def verify(self) -> None:
+        try:
+            current = self.capture(self.path)
+        except BatchError as exc:
+            raise BatchError(f"Cannot verify frozen input: {self.path}") from exc
+        if not self.path.is_absolute() or self != current:
+            raise BatchError(f"Frozen input changed: {self.path}")
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenSource:
+    source_id: str
+    firm: str
+    date: str
+    source: str
+    url: str
+    local_file: FrozenFile
+    pdf_file: FrozenFile | None
+    group: str
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> FrozenSource:
+        data = dict(payload)
+        data["local_file"] = FrozenFile.from_payload(data["local_file"])
+        if data["pdf_file"] is not None:
+            data["pdf_file"] = FrozenFile.from_payload(data["pdf_file"])
+        return cls(**data)
+
+    def csv_row(self) -> dict[str, str]:
+        return {
+            "firm": self.firm,
+            "date": self.date,
+            "source": self.source,
+            "url": self.url,
+            "local_file": str(self.local_file.path),
+            "pdf_file": str(self.pdf_file.path) if self.pdf_file else "",
+        }
+
+    def engine_source(self) -> ingest.SourceRecord:
+        return ingest.SourceRecord(
+            self.source_id, self.firm, self.date, self.source, self.url,
+            ingest.resolve_url(self.url), "md", self.local_file.path,
+            self.pdf_file.path if self.pdf_file else None,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenManifest:
+    source_csv: FrozenFile
+    sources: tuple[FrozenSource, ...]
+    has_group_column: bool
+
+    @property
+    def sha256(self) -> str:
+        return content_hash(self)
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> FrozenManifest:
+        return cls(
+            FrozenFile.from_payload(payload["source_csv"]),
+            tuple(FrozenSource.from_payload(row) for row in payload["sources"]),
+            payload["has_group_column"],
+        )
+
+    def verify(self) -> None:
+        self.source_csv.verify()
+        for source in self.sources:
+            source.local_file.verify()
+            if source.pdf_file:
+                source.pdf_file.verify()
+
+
+def _input_file(raw: str, root: Path, field: str, suffixes: frozenset[str]) -> FrozenFile:
+    path = root / raw
+    if not raw or path.suffix.lower() not in suffixes:
+        raise BatchError(f"{field} requires a local {' or '.join(sorted(suffixes))} file")
+    frozen = FrozenFile.capture(path)
+    if frozen.path.suffix.lower() not in suffixes:
+        raise BatchError(f"{field} resolves to an unsupported file type")
+    return frozen
+
+
+def freeze_manifest(source_csv: str | Path) -> FrozenManifest:
+    """Read local-only source rows in order using the engine's column aliases."""
+    try:
+        path = Path(source_csv).resolve(strict=True)
+        if not path.is_file():
+            raise BatchError("Source CSV must be a regular file")
+        raw = path.read_bytes()
+        rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+        columns = {}
+        for header in rows.fieldnames or ():
+            key = "group" if header.strip().lower() == "group" else ingest._match_header_alias(header)
+            if key is not None:
+                if key in columns:
+                    raise BatchError(f"Source CSV has multiple columns for {key}")
+                columns[key] = header
+
+        required = {"firm", "source", "url", "local_file"}
+        if missing := required - columns.keys():
+            raise BatchError(f"Source CSV needs columns: {', '.join(sorted(missing))}")
+
+        sources = []
+        seen_ids = set()
+        for row_number, row in enumerate(rows, 2):
+            if None in row or any(value is None for value in row.values()):
+                raise BatchError(f"Source CSV row {row_number} does not match the header")
+            fields = {key: row[header].strip() for key, header in columns.items()}
+            firm, title = fields["firm"], fields["source"]
+            if not firm or not title or any("\x00" in field for field in fields.values()):
+                raise BatchError(f"Source CSV row {row_number} needs a valid firm and source title")
+            source_id = ingest.slugify(f"{firm} {title}")
+            if source_id in seen_ids:
+                raise BatchError(f"Duplicate source identity at CSV row {row_number}: {source_id}")
+            seen_ids.add(source_id)
+            try:
+                local = _input_file(fields["local_file"], path.parent, "local_file", ingest.MARKDOWN_SUFFIXES)
+                pdf_raw = fields.get("pdf_file", "")
+                pdf = _input_file(pdf_raw, path.parent, "pdf_file", frozenset({".pdf"})) if pdf_raw else None
+                ingest.resolve_url(fields["url"])
+            except (BatchError, ValueError) as exc:
+                raise BatchError(f"Invalid source input at CSV row {row_number}: {exc}") from exc
+            sources.append(FrozenSource(
+                source_id, firm, fields.get("date", ""), title, fields["url"],
+                local, pdf, fields.get("group", ""),
+            ))
+    except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+        raise BatchError(f"Cannot read source CSV {source_csv}: {exc}") from exc
+    if not sources:
+        raise BatchError("Source CSV must contain at least one source")
+    return FrozenManifest(
+        FrozenFile(path, hashlib.sha256(raw).hexdigest(), len(raw)), tuple(sources), "group" in columns,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSettings:
+    engine: str
+    model: str
+    effort: str
+
+    def verify(self) -> None:
+        if (not all(isinstance(value, str) and value for value in (self.engine, self.model, self.effort))
+                or self.engine not in ENGINE_CONFIGS):
+            raise BatchError("Frozen model settings cannot be honored")
+        try:
+            resolved = resolve_engine_settings(self.engine, self.model, self.effort)
+        except ValueError as exc:
+            raise BatchError("Frozen model settings cannot be honored") from exc
+        if resolved != (self.model, self.effort):
+            raise BatchError("Frozen model settings cannot be honored")
+
+
+def default_model_settings(stage: str) -> ModelSettings:
+    if stage not in (*MODEL_STAGES, "grouper"):
+        raise BatchError(f"Unknown model stage: {stage}")
+    parser = run.build_parser()
+    prefix = "" if stage == "analyze" else f"{stage}_"
+    engine = parser.get_default(f"{prefix}engine")
+    model = parser.get_default(f"{prefix}model")
+    if stage == "analyze" and engine == "codex" and model is None:
+        model = run.DEFAULT_ANALYZE_CODEX_MODEL
+    model, effort = resolve_engine_settings(engine, model, parser.get_default(f"{prefix}effort"))
+    return ModelSettings(engine, model, effort)
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractionSettings:
+    analyze: ModelSettings
+    checker: ModelSettings
+    arbiter: ModelSettings
+    quote_visual: ModelSettings
+    evidence: ModelSettings
+    checker_context: bool
+    evidence_gate: bool
+    text_layout: str
+    analyze_prompt: str
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> ExtractionSettings:
+        return cls(**{key: ModelSettings(**value) if key in MODEL_STAGES else value
+                      for key, value in payload.items()})
+
+    def verify(self) -> None:
+        for stage in MODEL_STAGES:
+            getattr(self, stage).verify()
+        if type(self.checker_context) is not bool or type(self.evidence_gate) is not bool:
+            raise BatchError("Frozen extraction switches must be boolean")
+        if self.text_layout not in ingest.TEXT_LAYOUTS:
+            raise BatchError("Frozen text layout cannot be honored")
+        prompt = Path(self.analyze_prompt)
+        if prompt.parts != ("prompts", prompt.name) or not (PACKAGE_ROOT / prompt).is_file():
+            raise BatchError("Frozen extraction prompt cannot be honored")
+
+    def pipeline_options(self) -> dict:
+        options = {
+            "checker_context": self.checker_context, "evidence_gate": self.evidence_gate,
+            "text_layout": self.text_layout, "analyze_prompt": PACKAGE_ROOT / self.analyze_prompt,
+        }
+        for stage in MODEL_STAGES:
+            prefix = "" if stage == "analyze" else f"{stage}_"
+            model = getattr(self, stage)
+            options.update({f"{prefix}engine": model.engine, f"{prefix}model": model.model,
+                            f"{prefix}effort": model.effort})
+        return options
+
+
+def default_extraction_settings() -> ExtractionSettings:
+    parser = run.build_parser()
+    return ExtractionSettings(
+        **{stage: default_model_settings(stage) for stage in MODEL_STAGES},
+        checker_context=parser.get_default("checker_context"),
+        evidence_gate=not parser.get_default("no_evidence_gate"),
+        text_layout=parser.get_default("text_layout") or ingest.DEFAULT_TEXT_LAYOUT,
+        analyze_prompt=run.ANALYZE_PROMPT.relative_to(PACKAGE_ROOT).as_posix(),
+    )
+
+
+def engine_hashes() -> tuple[tuple[str, str], ...]:
+    hashes = provenance.file_hashes()
+    hashes["results_schema.json"] = file_sha256(PACKAGE_ROOT / "results_schema.json")
+    return tuple(sorted(hashes.items()))
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedGroup:
+    group_id: str
+    source_ids: tuple[str, ...]
+    note: str = ""
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> ResolvedGroup:
+        return cls(payload["group_id"], tuple(payload["source_ids"]), payload["note"])
+
+
+@dataclass(frozen=True, slots=True)
+class GroupBinding:
+    notes: FrozenFile
+    request_sha256: str
+    receipt_sha256: str
+    groups: tuple[ResolvedGroup, ...]
+    warnings: tuple[str, ...] = ()
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> GroupBinding:
+        return cls(
+            FrozenFile.from_payload(payload["notes"]), payload["request_sha256"], payload["receipt_sha256"],
+            tuple(ResolvedGroup.from_payload(group) for group in payload["groups"]), tuple(payload["warnings"]),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BatchUnit:
+    unit_id: str
+    source_ids: tuple[str, ...]
+    group_id: str | None
+
+
+def _column_groups(manifest: FrozenManifest) -> tuple[ResolvedGroup, ...]:
+    members: dict[str, list[str]] = {}
+    for source in manifest.sources:
+        if source.group:
+            members.setdefault(source.group, []).append(source.source_id)
+    return tuple(ResolvedGroup(label, tuple(source_ids)) for label, source_ids in members.items())
+
+
+def build_units(
+    manifest: FrozenManifest, grouping: GroupBinding | None = None,
+) -> tuple[BatchUnit, ...]:
+    columns = _column_groups(manifest)
+    groups = grouping.groups if grouping is not None else columns
+    if grouping is not None and manifest.has_group_column:
+        column_members = {frozenset(group.source_ids) for group in columns if len(group.source_ids) > 1}
+        notes_members = {frozenset(group.source_ids) for group in groups}
+        if column_members != notes_members:
+            raise BatchError("Group column memberships disagree with the notes resolution")
+
+    positions = {source.source_id: index for index, source in enumerate(manifest.sources)}
+    assigned = {}
+    group_ids = set()
+    for group in groups:
+        if not group.group_id or group.group_id in group_ids or not group.source_ids:
+            raise BatchError("Grouping contains a blank or repeated group or an empty membership")
+        if grouping is not None and len(group.source_ids) < 2:
+            raise BatchError("Resolved note does not group at least two sources")
+        group_ids.add(group.group_id)
+        if any(source_id not in positions or source_id in assigned for source_id in group.source_ids):
+            raise BatchError("Grouping contains unknown or repeated sources")
+        if len(set(group.source_ids)) != len(group.source_ids):
+            raise BatchError("Grouping contains repeated sources")
+        members = tuple(sorted(group.source_ids, key=positions.__getitem__))
+        for source_id in members:
+            assigned[source_id] = members, group.group_id
+
+    if group_ids.intersection(positions.keys() - assigned.keys()):
+        raise BatchError("Group label conflicts with a standalone source ID")
+
+    units = []
+    for source in manifest.sources:
+        members, group_id = assigned.get(source.source_id, ((source.source_id,), None))
+        if source.source_id == members[0]:
+            units.append(BatchUnit(f"unit-{len(units) + 1:04d}", members, group_id))
+    return tuple(units)
+
+
+def proposed_call_limit(manifest: FrozenManifest, grouping_calls: int) -> int:
+    """Budget for two full passes, including repair calls and headroom for judgments."""
+    per_source = 0
+    for source in manifest.sources:
+        # Size-based estimates keep headroom proportional to longer documents.
+        # Optional visual and arbitration calls depend on model-returned candidates.
+        markdown_units = 1 + source.local_file.size // 1_000
+        pdf_units = 0 if source.pdf_file is None else 1 + source.pdf_file.size // 4_000
+        per_source += max(100, 24 * (markdown_units + pdf_units))
+    return grouping_calls + 2 * per_source
+
+
+@dataclass(frozen=True, slots=True)
+class BatchPlan:
+    schema_version: int
+    job_id: str
+    manifest: FrozenManifest
+    settings: ExtractionSettings
+    implementation: tuple[tuple[str, str], ...]
+    units: tuple[BatchUnit, ...]
+    grouping: GroupBinding | None
+    outputs: tuple[str, ...]
+    proposed_call_limit: int
+    reconcile_mode: str
+    export_stem: str
+
+    @property
+    def sha256(self) -> str:
+        return content_hash(self)
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> BatchPlan:
+        try:
+            data = dict(payload)
+            data.update(
+                manifest=FrozenManifest.from_payload(data["manifest"]),
+                settings=ExtractionSettings.from_payload(data["settings"]),
+                implementation=tuple(tuple(entry) for entry in data["implementation"]),
+                units=tuple(BatchUnit(row["unit_id"], tuple(row["source_ids"]), row["group_id"])
+                            for row in data["units"]),
+                grouping=GroupBinding.from_payload(data["grouping"]) if data["grouping"] is not None else None,
+                outputs=tuple(data["outputs"]),
+            )
+            plan = cls(**data)
+            if plan.sha256 != content_hash(payload):
+                raise ValueError("invalid plan fields")
+            return plan
+        except (AttributeError, TypeError, ValueError, KeyError) as exc:
+            raise BatchError("Invalid frozen batch plan") from exc
+
+    def verify(self) -> None:
+        if self.schema_version != PLAN_VERSION or self.outputs not in (("reconcile",), DEFAULT_OUTPUTS):
+            raise BatchError("Frozen plan version or outputs cannot be honored")
+        if self.reconcile_mode != "exact" or self.export_stem != "output-client":
+            raise BatchError("Frozen publication settings cannot be honored")
+        if self.units != build_units(self.manifest, self.grouping):
+            raise BatchError("Frozen processing units do not match the manifest")
+        self.settings.verify()
+        if self.implementation != engine_hashes():
+            raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
+        self.manifest.verify()
+        if self.grouping is not None:
+            self.grouping.notes.verify()
+
+
+def build_plan(
+    job_id: str, manifest: FrozenManifest, *, settings: ExtractionSettings | None = None,
+    grouping: GroupBinding | None = None, outputs: tuple[str, ...] = DEFAULT_OUTPUTS,
+    grouping_calls: int = 0,
+) -> BatchPlan:
+    options = settings if settings is not None else default_extraction_settings()
+    plan = BatchPlan(
+        PLAN_VERSION, job_id, manifest, options, engine_hashes(), build_units(manifest, grouping), grouping,
+        tuple(outputs), proposed_call_limit(manifest, grouping_calls), "exact", "output-client",
+    )
+    plan.verify()
+    return plan

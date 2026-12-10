@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -64,6 +64,7 @@ from marketsrecon.engine_settings import extract_json, resolve_engine_settings
 
 from marketsrecon.resources import PROMPTS_DIR
 ANALYZE_PROMPT = PROMPTS_DIR / "analyze_chunk.md"
+DEFAULT_ANALYZE_CODEX_MODEL = "gpt-6.2-sol"
 QUALIFIER_ANALYZE_PROMPT = PROMPTS_DIR / "analyze_qualifiers.md"
 QUALIFIER_TASK28_ANALYZE_PROMPT = PROMPTS_DIR / "analyze_qualifiers_task28.md"
 QUALIFIER_ANALYZE_PROMPTS = {
@@ -144,6 +145,7 @@ def run_pipeline(
     arbiter_effort: str = "high",
     group_notes_text: str | None = None,
     group_notes_path: str | None = None,
+    resolved_group_map: Mapping[str, str] | None = None,
     grouper_engine: str = "codex",
     grouper_model: str | None = "gpt-6-luna",
     grouper_effort: str = "high",
@@ -170,7 +172,19 @@ def run_pipeline(
     group resolver (only when analyst group notes are supplied - translates
     free-text pairing notes into an explicit, saved grouping plan once, before
     any analysis).
+    A pre-resolved group map applies the same reading and assembly rules.
     """
+    if resolved_group_map is not None and group_notes_text:
+        raise ValueError("Supply group notes or a resolved grouping")
+    group_map = dict(resolved_group_map or {})
+    if group_map:
+        source_ids = {source.source_id for source in sources}
+        if not group_map.keys() <= source_ids or any(
+            not isinstance(group_id, str) or not group_id.strip() for group_id in group_map.values()
+        ):
+            raise ValueError("Resolved grouping has unknown sources or blank group IDs")
+        if set(group_map.values()) & (source_ids - group_map.keys()):
+            raise ValueError("Resolved group ID conflicts with a standalone source ID")
     if text_layout is not None and text_layout not in TEXT_LAYOUTS:
         raise ValueError(f"Unknown text layout: {text_layout!r}")
     snapshot_settings = {} if text_layout is None else {"text_layout": text_layout}
@@ -258,7 +272,6 @@ def run_pipeline(
     if context.run_id != run_id:
         raise ValueError("recording context run_id must match the pipeline run_id")
 
-    group_map: dict[str, str] = {}
     grouping: dict[str, object] | None = None
     if group_notes_text:
         groups, group_warnings = _resolve_groups(
@@ -574,6 +587,8 @@ def run_pipeline(
     if group_notes_text:
         run_config["grouper"] = f"{grouper_engine}/{grouper_model}/{grouper_effort}"
         run_config["group notes"] = group_notes_path or "(inline)"
+    elif group_map:
+        run_config["grouping"] = "pre-resolved"
     write_run_outputs(
         result,
         run_dir,
@@ -1485,6 +1500,21 @@ def _make_quote_visual_verifier(
     return verifier
 
 
+def group_resolver_inputs(sources: list[SourceRecord]) -> dict:
+    """Project the ordered source fields that the notes resolver receives."""
+    return {
+        "sources": [
+            {"source_id": source.source_id, "firm": source.firm,
+             "title": source.source, "date": source.date}
+            for source in sources
+        ],
+    }
+
+
+def parse_batch_groups(raw_response: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+    return parse_groups(raw_response, strict=True)
+
+
 def _resolve_groups(
     sources,
     notes_text: str,
@@ -1494,46 +1524,45 @@ def _resolve_groups(
     effort: str | None,
     runner=None,
     context: RecordingContext | None = None,
+    batch_mode: bool = False,
 ) -> tuple[list[dict[str, object]], list[str]]:
     """Resolve free-text analyst group notes into an explicit grouping plan.
 
     The LLM only translates note lines into source_ids from this run; every
     deterministic guard (unknown ids, overlapping groups, notes resolving to
     fewer than two sources) lands in warnings so the manifest shows exactly
-    what was and wasn't grouped. A failed resolver call degrades to an
-    ungrouped run, never a crash.
+    what was and wasn't grouped. Standalone runs can continue ungrouped on
+    resolver failure. Batch mode uses one attempt and propagates failures.
     """
     call_context = require_context(context).for_stage("group_resolver", source_id=None, chunk_id=None,
         upstream_lineage=tuple(source.source_id for source in sources))
-    inputs = {
-        "sources": [
-            {
-                "source_id": source.source_id,
-                "firm": source.firm,
-                "title": source.source,
-                "date": source.date,
-            }
-            for source in sources
-        ]
-    }
     try:
         result = call_parsed(
             GROUPS_PROMPT,
-            inputs,
+            group_resolver_inputs(sources),
             engine=engine,
             model=model,
             effort=effort,
             runner=runner,
             template_vars={"group_notes": notes_text},
-            parser=parse_groups, context=call_context,
+            parser=parse_batch_groups if batch_mode else parse_groups, context=call_context,
+            **({"max_repair_attempts": 0} if batch_mode else {}),
         )
     except RecordingError:
         raise
     except CHUNK_CALL_ERRORS as exc:
+        if batch_mode:
+            raise
         return [], [f"group-notes resolution failed; run proceeds ungrouped: {str(exc)[:200]}"]
 
-    raw_groups, unmatched = result.payload
-    known = {source.source_id for source in sources}
+    return group_resolution(result.payload, {source.source_id for source in sources})
+
+
+def group_resolution(
+    payload: tuple[list[tuple[list[str], str]], list[str]], known: set[str],
+) -> tuple[list[dict[str, object]], list[str]]:
+    """Apply the resolver's membership checks to a parsed response."""
+    raw_groups, unmatched = payload
     warnings = [f"unmatched note: {line}" for line in unmatched]
     groups: list[dict[str, object]] = []
     grouped_ids: set[str] = set()
@@ -1715,7 +1744,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help="model for the analyze run: with --engine codex one of "
-        f"{', '.join(CODEX_MODELS)} (default gpt-6.2-sol); required with --engine claude",
+        f"{', '.join(CODEX_MODELS)} (default {DEFAULT_ANALYZE_CODEX_MODEL}); required with --engine claude",
     )
     parser.add_argument(
         "--effort",
@@ -1862,7 +1891,9 @@ def main() -> int:
     group_notes_text = None
     grouper_model, grouper_effort = args.grouper_model, args.grouper_effort
     try:
-        analyze_model = args.model if args.model is not None else ("gpt-6.2-sol" if args.engine == "codex" else None)
+        analyze_model = args.model if args.model is not None else (
+            DEFAULT_ANALYZE_CODEX_MODEL if args.engine == "codex" else None
+        )
         model, effort = resolve_engine_settings(args.engine, analyze_model, args.effort)
         checker_model, checker_effort = resolve_engine_settings(
             args.checker_engine, args.checker_model, args.checker_effort

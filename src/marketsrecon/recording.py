@@ -14,7 +14,7 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 SCHEMA_VERSION = 1
@@ -22,6 +22,10 @@ SCHEMA_VERSION = 1
 
 class RecordingError(RuntimeError):
     """A required artifact could not be persisted; callers must not suppress it."""
+
+
+AttemptCompletion = Callable[[Path, dict[str, Any]], None]
+AttemptReservation = Callable[["RecordingContext", dict[str, Any]], AttemptCompletion]
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +52,9 @@ class RecordingContext:
     input_files: tuple[Path, ...] = ()
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     visual_pdf: VisualPdfRequest | None = None
+    reserve_attempt: AttemptReservation | None = field(
+        default=None, repr=False, compare=False, metadata={"record": False},
+    )
 
     def __post_init__(self) -> None:
         if not self.run_id.strip() or not self.stage.strip():
@@ -118,6 +125,20 @@ def atomic_json(path: Path, value: Any) -> None:
         raise RecordingError(f"could not write {path}: {exc}") from exc
 
 
+def index_entry(file: str, record: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "file": file,
+        **{key: record[key] for key in ("call_id", "attempt", "stage", "run_id", "invocation_id", "source_id",
+                                       "chunk_id", "status", "started_at", "upstream_lineage")},
+    }
+
+
+def attempt_index(run_id: str, attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    ordered = sorted(attempts, key=lambda item: (item["started_at"], item["call_id"], item["attempt"]))
+    return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
+            "record_count": len(ordered), "attempts": ordered}
+
+
 def _index(context: RecordingContext) -> dict[str, Any]:
     """Update under the writer lock, recovering attempts missing from the index."""
     index_path = context.record_dir / "index.json"
@@ -134,14 +155,8 @@ def _index(context: RecordingContext) -> dict[str, Any]:
         record = json.loads(path.read_text(encoding="utf-8"))
         if record["run_id"] != context.run_id:
             raise ValueError("record directory already belongs to a different run")
-        attempts.append({
-            "file": path.name,
-            **{key: record[key] for key in ("call_id", "attempt", "stage", "run_id", "invocation_id", "source_id",
-                                           "chunk_id", "status", "started_at", "upstream_lineage")},
-        })
-    attempts.sort(key=lambda item: (item["started_at"], item["call_id"], item["attempt"]))
-    return {"schema_version": SCHEMA_VERSION, "run_id": context.run_id,
-            "record_count": len(attempts), "attempts": attempts}
+        attempts.append(index_entry(path.name, record))
+    return attempt_index(context.run_id, attempts)
 
 
 def write_attempt(context: RecordingContext, record: dict[str, Any]) -> Path:

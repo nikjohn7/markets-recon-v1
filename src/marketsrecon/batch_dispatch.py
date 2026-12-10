@@ -1,0 +1,467 @@
+"""Owner approvals and durable call reservations for the batch service."""
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Self
+
+from marketsrecon import provenance, run, sharedevidence
+from marketsrecon.batch_plan import BatchError, BatchPlan, ModelSettings
+from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter
+from marketsrecon.recording import SCHEMA_VERSION, AttemptCompletion, RecordingContext, RecordingError, content_hash, jsonable
+from marketsrecon.resources import PACKAGE_ROOT
+
+
+_BATCH_AUTHORIZATION = "authorization.json"
+_WATERMARK = "call-watermark.json"
+_OUTCOMES = frozenset({
+    "success", "parse_error", "parser_error", "engine_error", "runner_error", "timeout", "recording_error",
+    "interrupted",
+})
+
+
+class DispatchError(BatchError, RecordingError):
+    """A required approval, dispatch setting or call record is invalid."""
+
+
+def _hex_id(value: object, digits: int) -> bool:
+    return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{digits}}}", value) is not None
+
+
+def _strict_object(pairs: list[tuple[str, object]]) -> dict:
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON fields")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class _Authorization:
+    job_id: str
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> Self:
+        try:
+            approval = cls(**payload)
+        except TypeError as exc:
+            raise DispatchError("Invalid owner authorization fields") from exc
+        approval.verify()
+        return approval
+
+    @classmethod
+    def load(cls, path: str | Path) -> Self:
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_strict_object)
+        except (OSError, ValueError) as exc:
+            raise DispatchError("Cannot read owner authorization") from exc
+        return cls.from_payload(payload)
+
+    def verify(self) -> None:
+        if not _hex_id(self.job_id, 32):
+            raise DispatchError("Invalid authorization job ID")
+
+
+@dataclass(frozen=True, slots=True)
+class BatchAuthorization(_Authorization):
+    plan_sha256: str
+    call_limit: int
+
+    def verify(self) -> None:
+        _Authorization.verify(self)
+        if not _hex_id(self.plan_sha256, 64):
+            raise DispatchError("Invalid authorization plan hash")
+        if type(self.call_limit) is not int or self.call_limit < 0:
+            raise DispatchError("The authorization call limit must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class GroupingAuthorization(_Authorization):
+    request_sha256: str
+    call_limit: int = 1
+
+    def verify(self) -> None:
+        _Authorization.verify(self)
+        if not _hex_id(self.request_sha256, 64):
+            raise DispatchError("Invalid authorization grouping request hash")
+        if type(self.call_limit) is not int or self.call_limit != 1:
+            raise DispatchError("The grouping authorization call limit must be one")
+
+
+def _archive_path(approval: BatchAuthorization | GroupingAuthorization) -> str:
+    if isinstance(approval, GroupingAuthorization):
+        return f"authorizations/grouping-{approval.request_sha256}.json"
+    return f"authorizations/batch-{content_hash(approval)}.json"
+
+
+def read_batch_authorization(store: JobStore) -> BatchAuthorization | None:
+    payload = store.read_record(_BATCH_AUTHORIZATION, missing_ok=True)
+    if payload is None:
+        return None
+    approval = BatchAuthorization.from_payload(payload)
+    plan = store.read_plan()
+    if (approval.job_id != plan.job_id or approval.plan_sha256 != plan.sha256
+            or store.read_record(_archive_path(approval)) != payload):
+        raise DispatchError("Recorded batch authorization does not match this job and frozen plan")
+    return approval
+
+
+def read_grouping_authorization(store: JobStore, request_sha256: str) -> GroupingAuthorization | None:
+    if not _hex_id(request_sha256, 64):
+        raise DispatchError("Invalid grouping request hash")
+    payload = store.read_record(f"authorizations/grouping-{request_sha256}.json", missing_ok=True)
+    if payload is None:
+        return None
+    approval = GroupingAuthorization.from_payload(payload)
+    if approval.job_id != store.read_state().job_id or approval.request_sha256 != request_sha256:
+        raise DispatchError("Recorded grouping authorization does not match this job and request")
+    return approval
+
+
+@dataclass(frozen=True, slots=True)
+class CallRecord:
+    sequence: int
+    attempt_id: str
+    scope: str
+    binding_sha256: str
+    authorization_sha256: str
+    stage: str
+    engine: str
+    model: str
+    effort: str
+    call_id: str
+    model_attempt: int
+    record_dir: str
+    started_at: str
+    status: str = "reserved"
+    record_path: str | None = None
+    record_sha256: str | None = None
+    usage: dict | None = None
+    provider_reported_cost_usd: int | float | None = None
+    ended_at: str | None = None
+
+    @property
+    def expected_record_path(self) -> str:
+        return f"{self.record_dir}/attempt-{self.call_id}-{self.model_attempt}.json"
+
+
+def _call_path(sequence: int) -> str:
+    return f"calls/{sequence:012d}.json"
+
+
+def _watermark(store: JobStore) -> int | None:
+    data = store.read_record(_WATERMARK, missing_ok=True)
+    if data is None:
+        return None
+    if set(data) != {"reserved"} or type(data["reserved"]) is not int or data["reserved"] < 0:
+        raise DispatchError("Invalid call ledger high-water mark")
+    return data["reserved"]
+
+
+def _read_call(store: JobStore, path: Path, sequence: int) -> CallRecord:
+    try:
+        call = CallRecord(**store.read_record(_call_path(sequence)))
+        if (path.name != Path(_call_path(sequence)).name or type(call.sequence) is not int
+                or call.sequence != sequence or call.scope not in {"batch", "grouping"}
+                or not _hex_id(call.authorization_sha256, 64) or not _hex_id(call.binding_sha256, 64)
+                or not _hex_id(call.attempt_id, 32) or not _hex_id(call.call_id, 32)
+                or type(call.model_attempt) is not int or call.model_attempt < 1
+                or call.status not in (_OUTCOMES | {"reserved"})):
+            raise ValueError
+        store.path(call.expected_record_path)
+        if call.status == "reserved":
+            if any(value is not None for value in (call.record_path, call.record_sha256, call.usage,
+                                                  call.provider_reported_cost_usd, call.ended_at)):
+                raise ValueError
+        elif (call.record_path != call.expected_record_path or not _hex_id(call.record_sha256, 64)
+              or not isinstance(call.ended_at, str)):
+            raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise DispatchError("Invalid call reservation record") from exc
+    return call
+
+
+def _recorded_outcome(call: CallRecord, record: dict) -> CallRecord:
+    try:
+        if (type(record["schema_version"]) is not int or record["schema_version"] != SCHEMA_VERSION
+             or record["run_id"] != call.attempt_id or type(record["attempt"]) is not int
+             or (record["call_id"], record["attempt"], record["stage"], record["engine"],
+             record["model"], record["effort"], record["started_at"]) != (
+                call.call_id, call.model_attempt, call.stage, call.engine, call.model, call.effort, call.started_at,
+             ) or record["status"] not in _OUTCOMES or not isinstance(record["ended_at"], str)):
+            raise ValueError
+        return replace(
+            call, status=record["status"], record_path=call.expected_record_path,
+            record_sha256=content_hash(record), usage=record["usage"],
+            provider_reported_cost_usd=record["provider_reported_cost_usd"], ended_at=record["ended_at"],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DispatchError("Recorded model outcome does not match its call reservation") from exc
+
+
+def _load_model_attempt(store: JobStore, call: CallRecord) -> dict | None:
+    try:
+        raw = json.loads(store.path(call.expected_record_path).read_text(encoding="utf-8"),
+                         object_pairs_hook=_strict_object)
+        if not isinstance(raw, dict):
+            raise ValueError
+        return raw
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise DispatchError(f"Cannot read model record for reservation {call.sequence}") from exc
+
+
+def verify_call_record(store: JobStore, call: CallRecord) -> dict | None:
+    """Verify a saved model attempt, allowing a pending reservation after a hard stop."""
+    raw = _load_model_attempt(store, call)
+    if raw is None:
+        if call.status == "reserved":
+            return None
+        raise DispatchError(f"Missing model record for reservation {call.sequence}")
+    recorded = _recorded_outcome(call, raw)
+    if call.status != "reserved" and recorded != call:
+        raise DispatchError(f"Model record differs from reservation {call.sequence}")
+    return raw
+
+
+def _recover_outcome(store: JobStore, call: CallRecord) -> CallRecord:
+    if call.status != "reserved":
+        return call
+    raw = _load_model_attempt(store, call)
+    return call if raw is None else _recorded_outcome(call, raw)
+
+
+def read_calls(store: JobStore, *, recover_outcomes: bool = True) -> tuple[CallRecord, ...]:
+    """Read an offline snapshot. Even a reservation without an outcome counts."""
+    high = _watermark(store)
+    if high is None and (store.path(_BATCH_AUTHORIZATION).exists()
+                         or any(store.path("authorizations").glob("*.json"))):
+        high = _watermark(store)
+        if high is None:
+            raise DispatchError("Missing call ledger high-water mark")
+    paths = sorted(store.path("calls").glob("*.json"))
+    if high is None:
+        if paths:
+            raise DispatchError("Missing call ledger high-water mark")
+        return ()
+    if len(paths) < high:
+        raise DispatchError("A previous call reservation is missing")
+    calls = []
+    approvals = {}
+    attempts = {}
+    grouping_requests = set()
+    job_id = store.read_state().job_id if paths else None
+    for sequence, path in enumerate(paths, 1):
+        call = _read_call(store, path, sequence)
+        if call.attempt_id not in attempts:
+            attempts[call.attempt_id] = store.read_attempt(call.attempt_id)
+        attempt = attempts[call.attempt_id]
+        parent_stage = "grouping" if call.scope == "grouping" else "unit"
+        if attempt.stage != parent_stage or attempt.binding_sha256 != call.binding_sha256:
+            raise DispatchError("Call reservation does not match its batch attempt")
+        if call.authorization_sha256 not in approvals:
+            if call.scope == "grouping":
+                approval = read_grouping_authorization(store, call.binding_sha256)
+            else:
+                approval = BatchAuthorization.from_payload(
+                    store.read_record(f"authorizations/batch-{call.authorization_sha256}.json"),
+                )
+            if (approval is None or approval.job_id != job_id
+                    or content_hash(approval) != call.authorization_sha256):
+                raise DispatchError("Call reservation does not match a recorded owner authorization")
+            approvals[call.authorization_sha256] = approval
+        approval = approvals[call.authorization_sha256]
+        if isinstance(approval, GroupingAuthorization):
+            if (call.scope != "grouping" or call.binding_sha256 != approval.request_sha256
+                    or call.stage != "group_resolver" or call.model_attempt != 1
+                    or call.binding_sha256 in grouping_requests):
+                raise DispatchError("Invalid grouping call reservation")
+            grouping_requests.add(call.binding_sha256)
+        elif (call.scope != "batch" or call.binding_sha256 != approval.plan_sha256
+              or sequence > approval.call_limit):
+            raise DispatchError("Invalid authorized batch call reservation")
+        calls.append(_recover_outcome(store, call) if recover_outcomes else call)
+    return tuple(calls)
+
+
+class BatchDispatch:
+    """Bind the engine's attempt observer to an owner-approved job operation."""
+
+    def __init__(
+        self, writer: JobWriter, approval: BatchAuthorization | GroupingAuthorization,
+        settings: dict[str, ModelSettings], *, plan: BatchPlan | None = None,
+    ):
+        self.writer = writer
+        self.approval = approval
+        self.approval_sha256 = content_hash(approval)
+        self.settings = settings
+        self.plan = plan
+        self.scope = "batch" if plan is not None else "grouping"
+        self.binding = plan.sha256 if plan is not None else approval.request_sha256
+        self.implementation = dict(plan.implementation) if plan is not None else {}
+        self.prompts = {} if plan is None else {
+            "analyze": {plan.settings.analyze_prompt},
+            "checker": {f"prompts/{run.CHECK_PROMPT.name}"},
+            "arbiter": {f"prompts/{run.ARBITER_PROMPT.name}"},
+            "visual_verifier": {f"prompts/{run.QUOTE_VISUAL_PROMPT.name}"},
+            "shared_evidence": {f"prompts/{sharedevidence.SELECT_EVIDENCE_PROMPT.name}"},
+        }
+        if plan is not None and Path(plan.settings.analyze_prompt).name in run._QUALIFIER_ANALYZE_PROMPT_NAMES:
+            self.prompts["visual_verifier"].add(f"prompts/{run.QUALIFIER_VISUAL_PROMPT.name}")
+        self.implementation_hash = provenance.implementation_hash(
+            {name: digest for name, digest in self.implementation.items() if name != "results_schema.json"},
+        )
+        self._read_ledger()
+        writer.seal_record(_archive_path(approval), approval)
+
+    @classmethod
+    def for_batch(
+        cls, writer: JobWriter, plan: BatchPlan, authorization: BatchAuthorization | None,
+    ) -> Self:
+        if not isinstance(authorization, BatchAuthorization):
+            raise DispatchError("Batch owner authorization is required")
+        authorization.verify()
+        frozen = writer.read_plan()
+        if (authorization.job_id != frozen.job_id or authorization.plan_sha256 != frozen.sha256
+                or plan.sha256 != frozen.sha256):
+            raise DispatchError("Batch authorization must match this job and frozen plan")
+        plan.verify()
+        settings = {
+            "analyze": plan.settings.analyze,
+            "checker": plan.settings.checker,
+            "arbiter": plan.settings.arbiter,
+            "visual_verifier": plan.settings.quote_visual,
+        }
+        if plan.settings.evidence_gate:
+            settings["shared_evidence"] = plan.settings.evidence
+        dispatch = cls(writer, authorization, settings, plan=plan)
+        writer.write_record(_BATCH_AUTHORIZATION, authorization)
+        return dispatch
+
+    @classmethod
+    def for_grouping(
+        cls, writer: JobWriter, request_sha256: str, model_settings: ModelSettings,
+        authorization: GroupingAuthorization | None,
+    ) -> Self:
+        if not isinstance(authorization, GroupingAuthorization):
+            raise DispatchError("Grouping owner authorization is required")
+        authorization.verify()
+        state = writer.read_state()
+        if authorization.job_id != state.job_id or authorization.request_sha256 != request_sha256:
+            raise DispatchError("Grouping authorization must match this job and request")
+        model_settings.verify()
+        return cls(writer, authorization, {"group_resolver": model_settings})
+
+    def _read_ledger(self) -> None:
+        calls = read_calls(self.writer)
+        self.used = len(calls)
+        self.grouping_used = sum(call.scope == "grouping" and call.binding_sha256 == self.binding for call in calls)
+        if _watermark(self.writer) != self.used:
+            self.writer.write_record(_WATERMARK, {"reserved": self.used})
+
+    def unit_calls(self, attempt: AttemptRecord, *, after_sequence: int) -> tuple[CallRecord, ...]:
+        """Read this unit's new reservations without scanning earlier units again."""
+        calls = tuple(
+            _read_call(self.writer, self.writer.path(_call_path(sequence)), sequence)
+            for sequence in range(after_sequence + 1, self.used + 1)
+        )
+        if any(call.attempt_id != attempt.attempt_id or call.scope != self.scope
+               or call.binding_sha256 != self.binding or call.authorization_sha256 != self.approval_sha256
+               for call in calls):
+            raise DispatchError("New call reservation does not match its unit attempt")
+        return calls
+
+    def _verify_attempt(self, attempt: AttemptRecord) -> None:
+        stage = "unit" if self.plan is not None else "grouping"
+        if (attempt.status != "running" or attempt.binding_sha256 != self.binding or attempt.stage != stage
+                or self.writer.read_attempt(attempt.attempt_id) != attempt):
+            raise DispatchError("Dispatch requires a running attempt for the approved job operation")
+        if self.plan is not None and not any(unit.unit_id == attempt.unit_id for unit in self.plan.units):
+            raise DispatchError("Dispatch attempt unit is absent from the frozen plan")
+
+    def bind(
+        self, attempt: AttemptRecord, context: RecordingContext, *,
+        verify_request: Callable[[dict], None] | None = None,
+    ) -> RecordingContext:
+        self._verify_attempt(attempt)
+        try:
+            record_dir = context.record_dir.absolute().relative_to(self.writer.root).as_posix()
+            self.writer.path(record_dir)
+        except (BatchError, ValueError) as exc:
+            raise DispatchError("Model recording directory must be inside the private job") from exc
+        if context.reserve_attempt is not None:
+            raise DispatchError("Model recording context already reserves calls")
+
+        def reserve(call_context: RecordingContext, raw: dict) -> AttemptCompletion:
+            try:
+                self._verify_attempt(attempt)
+                if call_context.record_dir.absolute() != self.writer.path(record_dir):
+                    raise DispatchError("Model recording directory changed after binding")
+                self._verify_model(raw)
+                if verify_request is not None:
+                    verify_request(raw)
+                call = self._reserve(attempt, record_dir, raw)
+            except DispatchError:
+                raise
+            except (BatchError, OSError) as exc:
+                raise DispatchError(str(exc)) from exc
+
+            def complete(path: Path, record: dict) -> None:
+                if path.absolute() != self.writer.path(call.expected_record_path):
+                    raise DispatchError("Saved model attempt path does not match its reservation")
+                finished = _recorded_outcome(call, record)
+                try:
+                    self.writer.write_record(_call_path(call.sequence), finished)
+                except (BatchError, OSError) as exc:
+                    raise DispatchError("Could not finish the call reservation") from exc
+
+            return complete
+
+        return replace(context, reserve_attempt=reserve)
+
+    def _verify_model(self, raw: dict) -> None:
+        if self.settings.get(raw["stage"]) != ModelSettings(raw["engine"], raw["model"], raw["effort"]):
+            raise DispatchError("Dispatch settings do not match the frozen model settings")
+        if self.plan is not None:
+            prompt_name = f"prompts/{raw['prompt_file_name']}"
+            if (raw["implementation_hash"] != self.implementation_hash
+                    or prompt_name not in self.prompts.get(raw["stage"], ())
+                    or raw["prompt_file_hash"] != self.implementation.get(prompt_name)
+                    or Path(raw["prompt_file"]) != (PACKAGE_ROOT / prompt_name).resolve()):
+                raise DispatchError("Dispatch code, prompt or taxonomy does not match the frozen plan")
+        elif raw["attempt"] != 1 or raw["configuration"]["max_repair_attempts"] != 0:
+            raise DispatchError("Grouping dispatch requires repairs to be disabled")
+
+    def _reserve(self, attempt: AttemptRecord, record_dir: str, raw: dict) -> CallRecord:
+        high = _watermark(self.writer)
+        if high is None:
+            raise DispatchError("Missing call ledger high-water mark")
+        if high != self.used:
+            self._read_ledger()
+        if self.writer.read_record(_archive_path(self.approval)) != jsonable(self.approval):
+            raise DispatchError("Recorded owner authorization changed")
+        if isinstance(self.approval, BatchAuthorization):
+            if self.writer.read_record(_BATCH_AUTHORIZATION) != jsonable(self.approval):
+                raise DispatchError("Active batch authorization changed")
+            used = self.used
+        else:
+            if self.writer.read_plan(missing_ok=True) is not None:
+                raise DispatchError("Grouping dispatch is closed after freezing the batch plan")
+            used = self.grouping_used
+        if used >= self.approval.call_limit:
+            raise DispatchError(f"Authorized {self.scope} call limit exhausted ({used} used)")
+
+        call = CallRecord(
+            sequence=self.used + 1, attempt_id=attempt.attempt_id, scope=self.scope,
+            binding_sha256=self.binding, authorization_sha256=self.approval_sha256,
+            stage=raw["stage"], engine=raw["engine"], model=raw["model"], effort=raw["effort"],
+            call_id=raw["call_id"], model_attempt=raw["attempt"], record_dir=record_dir, started_at=raw["started_at"],
+        )
+        self.writer.seal_record(_call_path(call.sequence), call)
+        self.writer.write_record(_WATERMARK, {"reserved": call.sequence})
+        self.used = call.sequence
+        self.grouping_used += self.scope == "grouping"
+        return call
