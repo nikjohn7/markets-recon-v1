@@ -431,7 +431,7 @@ class CheckerAndArbiterStepTest(RecordingTestCase):
                         "evidence_strength": "thin",
                         "note": "thin stance",
                     },
-                    # Out-of-range index must be ignored, not crash the run.
+                    # An index that was not submitted is repaired, not used.
                     {
                         "index": 7,
                         "supports_view": "pass",
@@ -444,10 +444,13 @@ class CheckerAndArbiterStepTest(RecordingTestCase):
             }
         )
 
+        repaired_json = json.dumps({"verdicts": json.loads(verdicts_json)["verdicts"][:1]})
+
         def runner(command: list[str], prompt: str) -> subprocess.CompletedProcess[str]:
             commands.append(command)
             prompts.append(prompt)
-            return subprocess.CompletedProcess(command, 0, stdout=verdicts_json, stderr="")
+            stdout = verdicts_json if len(prompts) == 1 else repaired_json
+            return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
 
         verdict_map, failure = _check_candidates(
             _pdf_source(),
@@ -461,6 +464,8 @@ class CheckerAndArbiterStepTest(RecordingTestCase):
         )
 
         self.assertIsNone(failure)
+        self.assertEqual(2, len(prompts))
+        self.assertIn("not submitted [7]", prompts[1])
         self.assertEqual([0], list(verdict_map))
         self.assertEqual("thin stance", verdict_map[0].note)
         self.assertEqual("thin", verdict_map[0].evidence_strength)
@@ -606,15 +611,17 @@ class CheckerAndArbiterStepTest(RecordingTestCase):
         self.assertEqual("checker", failure.chunk_id)
         self.assertEqual(1, attempts[_pdf_source().source_id][1])
 
-    def test_checker_omitted_verdict_retains_batch_attempt(self) -> None:
+    def test_checker_omitted_verdict_fails_the_batch_after_repairs(self) -> None:
         attempts = {}
+        prompts: list[str] = []
         verdicts, failure = _check_candidates(
             _pdf_source(), [_call_candidate(), _call_candidate()], engine="codex", model=None,
-            effort="high", runner=self._verdict_runner([]), context=self.recording_context,
+            effort="high", runner=self._verdict_runner(prompts), context=self.recording_context,
             attempt_ref_sink=attempts)
-        self.assertIsNone(failure)
-        self.assertEqual({0}, set(verdicts))
-        self.assertEqual(verdicts[0].model_attempt, attempts[_pdf_source().source_id])
+        self.assertEqual({}, verdicts)
+        self.assertEqual("checker_error", failure.reason_code)
+        self.assertEqual(3, len(prompts))
+        self.assertEqual(3, attempts[_pdf_source().source_id][1])
 
     def test_arbiter_closure_returns_decision_and_swallows_engine_errors(self) -> None:
         group = [
@@ -1017,7 +1024,8 @@ class RunPipelineEchoedIdentityTest(unittest.TestCase):
 
         def runner(command: list[str], prompt: str) -> subprocess.CompletedProcess[str]:
             if "native_source_path" in prompt:  # the checker
-                return subprocess.CompletedProcess(command, 0, stdout=_passing_verdicts(3), stderr="")
+                count = 3 if '"source_id": "example-outlook"' in prompt else 1
+                return subprocess.CompletedProcess(command, 0, stdout=_passing_verdicts(count), stderr="")
             source_id = "example-outlook" if '"source_id": "example-outlook"' in prompt else "other-doc"
             chunk_id = PDF_CHUNK_ID if "pages 2-2 of the PDF" in prompt else MD_CHUNK_ID
             out = json.dumps({"summary": "views", "candidates": calls[(source_id, chunk_id)]})

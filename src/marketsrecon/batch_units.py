@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -275,33 +276,55 @@ def _verify_recordings(
     store: JobStore, root: Path, unit: BatchUnit, reservations: tuple[CallRecord, ...] | list[CallRecord], *,
     sealed: bool,
 ) -> dict[ModelRecordRef, dict]:
+    input_hashes = {}
+
+    def check(record: dict) -> None:
+        source_id = record["source_id"]
+        if (source_id is not None and source_id not in unit.source_ids
+                or any(member not in unit.source_ids for member in record["upstream_lineage"])):
+            raise ValueError("model record references a source outside the unit")
+        _verify_model_inputs(store, root, record, input_hashes)
+
+    return verify_recordings(store, root, reservations, sealed=sealed, label=f"unit: {unit.unit_id}", check=check)
+
+
+def verify_recordings(
+    store: JobStore, root: Path, reservations: tuple[CallRecord, ...] | list[CallRecord], *,
+    sealed: bool, label: str, check: Callable[[dict], None], index_optional_without_calls: bool = False,
+) -> dict[ModelRecordRef, dict]:
+    """Match an attempt's saved model records and index to its call reservations.
+
+    A sealed attempt may hold no pending, interrupted or unrecorded call.
+    ``check`` verifies each saved record's sources and inputs for the attempt.
+    A sealed attempt needs its recording index, so a sealed unit always does.
+    Only a caller that passes ``index_optional_without_calls`` (a
+    reconciliation attempt) may seal with no reservation and no index: it
+    made no near-leaf call, so it never opened a recording index.
+    """
     record_dir = root / "model-records"
     by_file = {Path(call.expected_record_path).name: call for call in reservations}
     actual_files = {path.name for path in store.path(record_dir).glob("*.json") if path.name != "index.json"}
     if (len(by_file) != len(reservations) or actual_files - by_file.keys()
             or any(call.record_dir != record_dir.as_posix() for call in reservations)):
-        raise BatchError(f"Recording artifacts do not match unit reservations: {unit.unit_id}")
+        raise BatchError(f"Recording artifacts do not match the reservations for {label}")
 
-    entries, records, input_hashes = {}, {}, {}
+    entries, records = {}, {}
     completed = set()
     try:
         for name, call in by_file.items():
             record = verify_call_record(store, call)
             if sealed and call.status in {"reserved", "interrupted", "recording_error"}:
-                raise BatchError(f"Incomplete model record for unit reservation {call.sequence}")
+                raise BatchError(f"Incomplete model record for reservation {call.sequence} of {label}")
             if record is None:
                 continue
-            source_id = record["source_id"]
-            if (source_id is not None and source_id not in unit.source_ids
-                    or any(member not in unit.source_ids for member in record["upstream_lineage"])):
-                raise ValueError("model record references a source outside the unit")
-            _verify_model_inputs(store, root, record, input_hashes)
+            check(record)
             entries[name] = index_entry(name, record)
             records[ModelRecordRef(call.call_id, call.model_attempt)] = entries[name]
             if call.status != "reserved":
                 completed.add(name)
         index_path = store.path(record_dir / "index.json")
-        if not sealed and not completed and not index_path.exists():
+        unindexed_ok = not sealed or (index_optional_without_calls and not reservations)
+        if unindexed_ok and not completed and not index_path.exists():
             return records
         index = json.loads(index_path.read_text(encoding="utf-8"))
         indexed = {entry["file"] for entry in index["attempts"]}
@@ -309,7 +332,7 @@ def _verify_recordings(
         if not completed <= indexed or content_hash(index) != content_hash(expected):
             raise ValueError("model recording index differs from the saved attempts")
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
-        raise BatchError(f"Cannot verify model recording artifacts for unit: {unit.unit_id}") from exc
+        raise BatchError(f"Cannot verify model recording artifacts for {label}") from exc
     return records
 
 

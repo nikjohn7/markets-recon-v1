@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import json
 import re
 from collections import Counter, defaultdict
@@ -1554,9 +1555,10 @@ NEARLEAF_BATCH_MAX_ROWS = 40
 
 def parse_nearleaf(raw_response: str) -> dict[int, NearLeafVerdict]:
     """Parse `{"clusters": [{cluster_id, groups: [...]}]}`. Validates JSON shape,
-    types, and the relationship enum so `llm.call_parsed`'s repair loop can
-    re-prompt; membership/canonical/partition checks against the actual cluster
-    happen deterministically at apply time (fail-closed to needs_human)."""
+    types, unique cluster ids, and the relationship enum so `llm.call_parsed`'s
+    repair loop can re-prompt. The call site adds completeness checks against
+    the submitted clusters; apply time validates membership, canonical leaf,
+    and partition again (fail-closed to needs_human)."""
     payload = json.loads(extract_json(raw_response))
     if not isinstance(payload, dict):
         raise ValueError("near-leaf response must be a JSON object")
@@ -1571,6 +1573,8 @@ def parse_nearleaf(raw_response: str) -> dict[int, NearLeafVerdict]:
         cluster_id = cluster.get("cluster_id")
         if not isinstance(cluster_id, int) or isinstance(cluster_id, bool):
             raise ValueError("each cluster needs an integer cluster_id")
+        if cluster_id in out:
+            raise ValueError("duplicate cluster_id")
         groups_raw = cluster.get("groups")
         if not isinstance(groups_raw, list) or not groups_raw:
             raise ValueError("each cluster needs a non-empty groups list")
@@ -1615,6 +1619,51 @@ def _parse_nearleaf_group(group: object) -> NearLeafGroup:
         primary_row_id=primary,
         reason=reason.strip(),
     )
+
+
+def _complete_nearleaf_parser(inputs: dict) -> Callable[[str], dict[int, NearLeafVerdict]]:
+    """``parse_nearleaf`` that also checks each verdict against its submitted cluster.
+
+    Every submitted cluster needs exactly one verdict and no other cluster may
+    appear. A cluster's groups must partition its submitted row ids. A merge
+    group must name the leaf of one of its member rows and, when its
+    rows hold different views, a ``primary_row_id`` among its members. An
+    incomplete response raises ``ValueError``, so the call's normal repair runs.
+    The record names ``parse_nearleaf``: these checks only reject, and an
+    accepted payload is exactly that parser's. Apply-time validation still
+    fails closed on anything else.
+    """
+    submitted = {cluster["cluster_id"]: cluster for cluster in inputs["clusters"]}
+
+    @functools.wraps(parse_nearleaf)
+    def parser(raw_response: str) -> dict[int, NearLeafVerdict]:
+        verdicts = parse_nearleaf(raw_response)
+        missing = sorted(set(submitted) - set(verdicts))
+        unknown = sorted(set(verdicts) - set(submitted))
+        if missing or unknown:
+            raise ValueError(f"near-leaf response must give exactly one verdict for each submitted "
+                             f"cluster_id: missing {missing}, not submitted {unknown}")
+        for cluster_id, verdict in verdicts.items():
+            cluster = submitted[cluster_id]
+            views = {row["row_id"]: row["view"] for row in cluster["rows"]}
+            row_leaves = {row["row_id"]: row["leaf"] for row in cluster["rows"]}
+            ids = sorted(rid for group in verdict.groups for rid in group.member_row_ids)
+            if ids != sorted(views):
+                raise ValueError(f"cluster {cluster_id} groups must partition its row_ids {sorted(views)}: "
+                                 f"each row_id in exactly one group")
+            for group in verdict.groups:
+                members = group.member_row_ids
+                if len(members) < 2:
+                    continue
+                if group.canonical_leaf not in {row_leaves[rid] for rid in members}:
+                    raise ValueError(f"cluster {cluster_id} canonical_leaf {group.canonical_leaf!r} "
+                                     f"is not one of the leaves of the group's member rows")
+                if len({views[rid] for rid in members}) > 1 and group.primary_row_id not in members:
+                    raise ValueError(f"cluster {cluster_id} merges different views, so primary_row_id "
+                                     f"must be one of its member_row_ids {list(members)}")
+        return verdicts
+
+    return parser
 
 
 def _batch_clusters(clusters: list[NearLeafCluster]) -> list[list[int]]:
@@ -1680,9 +1729,9 @@ def nearleaf_verdicts(
     use_llm: bool = True,
 ) -> dict[int, NearLeafVerdict]:
     """Near-leaf judge pass over the clusters, in bounded batches. Returns
-    {global cluster index: Verdict}. Any engine failure on a batch, or a cluster
-    missing from the batch's response, degrades THOSE clusters to a fail-closed
-    needs_human verdict - never a crash."""
+    {global cluster index: Verdict}. A response without exactly one valid
+    verdict per cluster is repaired; any failure that remains degrades THAT
+    batch's clusters to a fail-closed needs_human verdict - never a crash."""
     if not clusters:
         return {}
     if not use_llm:
@@ -1708,7 +1757,7 @@ def nearleaf_verdicts(
                 model=model,
                 effort=effort,
                 runner=runner,
-                parser=parse_nearleaf, context=context,
+                parser=_complete_nearleaf_parser(inputs), context=context,
             )
             payload: dict[int, NearLeafVerdict] = result.payload
             reference = _model_record(result)
@@ -2301,10 +2350,14 @@ def render_summary(result: ReconcileResult, paths: list[Path]) -> str:
 
 def write_outputs(
     result: ReconcileResult, out_dir: Path, paths: list[Path], *,
-    generated_at: str | None = None, include_client_export: bool = True,
+    generated_at: str | None = None, include_client_export: bool = True, results_label: str | None = None,
 ) -> dict[str, Path]:
     """Write output.csv, reconcile-audit.csv, reconcile-summary.md, and the
-    reconcile failure rows (client-shaped, for inspection / combine)."""
+    reconcile failure rows (client-shaped, for inspection / combine).
+
+    ``results_label`` names the results batch, from which its batch id is
+    derived; it defaults to the recording context's run id.
+    """
     from marketsrecon import results as rc
 
     problems = rc.firm_leaf_problems((row["Firm"], row["Sub-Asset Class"]) for row in result.output_rows)
@@ -2319,7 +2372,9 @@ def write_outputs(
         from marketsrecon.recording import atomic_json
         records = result.results_tracker.finish(
             [row_from_raw(raw, "reconciled", i) for i, raw in enumerate(result.output_rows)],
-            result.tracked_rows, result.recording_context.run_id, generated_at=generated_at,
+            result.tracked_rows,
+            result.recording_context.run_id if results_label is None else results_label,
+            generated_at=generated_at,
         )
         output = result_projection.output_rows(records)
         audit = result_projection.exact_audit_rows(records)

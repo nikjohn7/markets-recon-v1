@@ -311,3 +311,86 @@ def test_a_work_folder_removed_during_the_digest_call_fails_the_attempt(tmp_path
     assert attempt.status == "failed" and "changed during the digest call" in attempt.error
     assert not (done.job_dir / "summaries" / plan.summary_id / "checkpoints/digests" / f"{source_id}.json").exists()
     assert not progress.state.outputs_ready
+
+
+class _StructuredPageRunner(SummaryRunner):
+    """Answers firm pages with subheadings, nested bullets, and code spans."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        detail = "\n".join((
+            "### Outlook detail", "- Main illustrative point", "  - Nested point on `duration`", "",
+        ))
+        return page.replace("## Sources", detail + "\n## Sources", 1)
+
+
+@pytest.mark.parametrize(("options", "formatted"), [({}, True), ({"format_markdown": False}, False)])
+def test_the_binder_is_formatted_unless_the_plan_turns_formatting_off(completed, options, formatted):
+    from docx import Document
+
+    plan = _plan(completed, **options)
+    assert plan.settings.format_markdown is formatted
+    progress = batch.start_summary(
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=_StructuredPageRunner(),
+    )
+
+    [binder] = progress.outputs["binder"]
+    paragraphs = [(paragraph.style.name, paragraph.text) for paragraph in Document(str(binder)).paragraphs]
+    expected = (
+        [("Heading 3", "Outlook detail"), ("List Bullet", "Main illustrative point"),
+         ("List Bullet 2", "Nested point on duration")]
+        if formatted else
+        [("Normal", "### Outlook detail"), ("List Bullet", "Main illustrative point"),
+         ("Normal", "- Nested point on `duration`")]
+    )
+    for paragraph in expected:
+        assert paragraphs.count(paragraph) == len(RICH_FIRMS)
+
+
+class _PlainMarkdownRunner(SummaryRunner):
+    """Answers firm pages whose prose keeps Markdown characters the formatter leaves as text."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        prose = ("Names such as `__init__` stay, a lone ` mark stays, an unbalanced **mark stays, "
+                 "and a link to [the appendix](https://example.test/appendix) stays.")
+        return page.replace("## Sources", prose + "\n\n## Sources", 1)
+
+
+def test_a_formatted_binder_keeps_plain_markdown_characters_and_seals(completed):
+    from docx import Document
+
+    plan = _plan(completed, title="Example outlook binder")
+    assert plan.settings.format_markdown
+    progress = batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
+                                   runner=_PlainMarkdownRunner())
+    assert progress.state.outputs_ready and "binder" in progress.completed_stages
+    [binder] = progress.outputs["binder"]
+    paragraphs = [(paragraph.style.name, paragraph.text) for paragraph in Document(str(binder)).paragraphs]
+    # The code span is unwrapped; the lone backtick, the unbalanced bold mark, and the prose link stay as text.
+    kept = ("Names such as __init__ stay, a lone ` mark stays, an unbalanced **mark stays, "
+            "and a link to [the appendix](https://example.test/appendix) stays.")
+    assert paragraphs.count(("Normal", kept)) == len(RICH_FIRMS)
+
+
+class _NonWebSourceRunner(SummaryRunner):
+    """Answers firm pages whose Sources list links a non-web address."""
+
+    @staticmethod
+    def _firm_page(inputs: dict) -> str:
+        page = SummaryRunner._firm_page(inputs)
+        return page.replace("## Sources\n", "## Sources\n- [Mirror](ftp://example.test/mirror)\n", 1)
+
+
+def test_a_binder_that_fails_verification_stops_before_sealing(completed):
+    plan = _plan(completed, title="Example outlook binder")
+    with pytest.raises(BatchError, match="Binder stage stopped before sealing: .*not http\\(s\\) links"):
+        batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
+                            runner=_NonWebSourceRunner())
+    progress = batch.summary_status(completed.job_dir, plan.summary_id)
+    [binder_attempt] = [attempt for attempt in progress.attempts if attempt.stage == "binder"]
+    assert binder_attempt.status == "failed" and "binder failed verification" in binder_attempt.error
+    assert not (completed.job_dir / "summaries" / plan.summary_id / "checkpoints/binder.json").exists()
+    assert not progress.state.outputs_ready and "binder" not in progress.completed_stages

@@ -8,7 +8,6 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
-import pdfplumber
 import pypdfium2
 import pytest
 
@@ -137,20 +136,34 @@ def pipeline(tmp_path):
     return execute
 
 
-def test_task28_prompt_deletes_only_the_conflict_sentence():
-    task24 = run.QUALIFIER_ANALYZE_PROMPT.read_bytes()
-    task28 = run.QUALIFIER_TASK28_ANALYZE_PROMPT.read_bytes()
+def test_revised_prompt_deletes_only_the_conflict_sentence():
+    original = run.QUALIFIER_ANALYZE_PROMPT.read_bytes()
+    revised = run.QUALIFIER_REVISED_ANALYZE_PROMPT.read_bytes()
     sentence = REMOVED_CONFLICT_SENTENCE.encode()
-    assert sha256(task24).hexdigest() == "77e640c5d0add7aefe113e42dca4778d87ecb3b9635b2632bdf894992c167002"
-    assert task24.count(sentence) == 1
-    assert task28 == task24.replace(sentence, b"")
+    assert sha256(original).hexdigest() == "77e640c5d0add7aefe113e42dca4778d87ecb3b9635b2632bdf894992c167002"
+    assert original.count(sentence) == 1
+    assert revised == original.replace(sentence, b"")
+
+
+def test_revised_prompt_bytes_match_the_reviewed_prompt():
+    assert run.QUALIFIER_REVISED_ANALYZE_PROMPT.name == "analyze_qualifiers_revised.md"
+    assert sha256(run.QUALIFIER_REVISED_ANALYZE_PROMPT.read_bytes()).hexdigest() == (
+        "637b3f905dd3522783fcb138f5eabb5192e940b8ac71d15ea20dd25225a28afb"
+    )
+    assert run.QUALIFIER_ANALYZE_PROMPTS == {
+        "original": run.QUALIFIER_ANALYZE_PROMPT, "revised": run.QUALIFIER_REVISED_ANALYZE_PROMPT,
+    }
+
+
+def test_qualifier_visual_page_budget_is_five():
+    assert run.QUALIFIER_VISUAL_PAGE_BUDGET == 5
 
 
 @pytest.mark.parametrize(("flags", "expected_prompt"), [
     ([], run.ANALYZE_PROMPT),
     (["--qualifier-experiment"], run.QUALIFIER_ANALYZE_PROMPT),
-    (["--qualifier-experiment", "--qualifier-prompt-version", "task24"], run.QUALIFIER_ANALYZE_PROMPT),
-    (["--qualifier-experiment", "--qualifier-prompt-version", "task28"], run.QUALIFIER_TASK28_ANALYZE_PROMPT),
+    (["--qualifier-experiment", "--qualifier-prompt-version", "original"], run.QUALIFIER_ANALYZE_PROMPT),
+    (["--qualifier-experiment", "--qualifier-prompt-version", "revised"], run.QUALIFIER_REVISED_ANALYZE_PROMPT),
 ])
 def test_cli_selects_qualifier_prompt(monkeypatch, flags, expected_prompt):
     monkeypatch.setattr("sys.argv", ["run", "--sources", "fixtures.csv", "--run-id", "test", *flags])
@@ -166,7 +179,7 @@ def test_cli_selects_qualifier_prompt(monkeypatch, flags, expected_prompt):
 
 def test_cli_qualifier_prompt_version_requires_the_experiment(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", [
-        "run", "--sources", "fixtures.csv", "--run-id", "test", "--qualifier-prompt-version", "task28",
+        "run", "--sources", "fixtures.csv", "--run-id", "test", "--qualifier-prompt-version", "revised",
     ])
     with pytest.raises(SystemExit) as error:
         run.main()
@@ -467,7 +480,7 @@ def test_qualifiers_from_exact_precedence_follow_the_same_claim_and_view(
         results.validate_results(changed)
 
 
-@pytest.mark.parametrize("qualifier_prompt", [run.QUALIFIER_ANALYZE_PROMPT, run.QUALIFIER_TASK28_ANALYZE_PROMPT])
+@pytest.mark.parametrize("qualifier_prompt", [run.QUALIFIER_ANALYZE_PROMPT, run.QUALIFIER_REVISED_ANALYZE_PROMPT])
 def test_conflict_arbitration_and_checker_ledger_are_preserved(tmp_path, pipeline, qualifier_prompt):
     overweight = "We initially held US equities overweight."
     underweight = "Our current US equity allocation is now underweight."
@@ -686,19 +699,18 @@ def test_pdf_later_qualifiers_require_verbatim_evidence_on_a_requested_page(
     assert sum(record["stage"] == "visual_verifier" for record in records) == len(visual_pages)
     for page, request in attempted:
         assert request["quotes"] == [{"quote_id": 0, "quote": proposed}]
-        projection = Path(request["native_source_path"])
-        assert projection.parent.name == "qualifier-pages"
-        with pdfplumber.open(projection) as projected:
-            assert len(projected.pages) == 3
-            assert [p.page_number for p in projected.pages if p.extract_text().strip()] == [page]
+        # The check reads the full original PDF; only the checked page is requested.
+        original = tmp_path / "runs/work/qualifiers/outlook/outlook.pdf"
+        assert request["native_source_path"] == str(original)
+        assert original.read_bytes() == pdf.read_bytes()
+        assert not (record_dir / "qualifier-pages").exists()
         record = visual_records[page]
         assert (record["source_id"], record["chunk_id"]) == (source.source_id, f"qualifiers:p{page}")
+        assert record["visual_pdf"]["pdf_path"] == str(original)
         assert record["visual_pdf"]["requested_pages"] == [page]
         assert record["configuration"]["max_repair_attempts"] == 0
-        assert record["input_file_hashes"] == {
-            str(projection): sha256(projection.read_bytes()).hexdigest(),
-            str(tmp_path / "runs/work/qualifiers/outlook/outlook.pdf"): sha256(pdf.read_bytes()).hexdigest(),
-        }
+        assert {"rate_limit_retries", "rate_limit_restarts"} <= record["configuration"].keys()
+        assert record["input_file_hashes"] == {str(original): sha256(pdf.read_bytes()).hexdigest()}
     [row] = data.results
     assert not data.failures
     [qualifier] = row.qualifiers

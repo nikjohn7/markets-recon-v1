@@ -2,6 +2,7 @@
 
 import csv
 import json
+import shutil
 import subprocess
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -10,9 +11,14 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 
-from marketsrecon import batch, export, ingest, llm, reconcile, results, run
-from marketsrecon.batch_plan import BatchError
+from marketsrecon import batch, batch_publish, export, ingest, llm, reconcile, results, run
+from marketsrecon.batch_dispatch import BatchDispatch, DispatchError, read_calls
+from marketsrecon.batch_plan import BatchError, ModelSettings
+from marketsrecon.batch_store import JobStore
+from marketsrecon.batch_units import verify_unit
+from marketsrecon.cli_transport import TransportStop
 from marketsrecon.csvio import read_csv
+from marketsrecon.recording import RecordingContext
 from marketsrecon.source_records import parse_source_records
 
 
@@ -82,6 +88,15 @@ class _FakeRunner:
             assert self.grouping is not None, "unexpected group resolution"
             self.calls.append(("resolve", None))
             payload = self.grouping
+        elif "clusters" in inputs:
+            # Judge every near-leaf cluster completely: each row stays a distinct call.
+            self.calls.append(("near_leaf", tuple(row["leaf"] for cluster in inputs["clusters"] for row in cluster["rows"])))
+            payload = {"clusters": [{
+                "cluster_id": cluster["cluster_id"],
+                "groups": [{"member_row_ids": [row["row_id"]], "relationship": "distinct",
+                            "canonical_leaf": None, "primary_row_id": None,
+                            "reason": "The notes state separate allocations."} for row in cluster["rows"]],
+            } for cluster in inputs["clusters"]]}
         else:
             source_id = inputs["source_id"]
             document = self.documents[source_id]
@@ -155,7 +170,9 @@ def _failure_rows(data):
 
 def _stage_settings(data):
     return {
-        (stage.stage, stage.text_layout, tuple(setting for setting in stage.model_settings if setting.stage != "grouper"))
+        (stage.stage, stage.text_layout, tuple(setting for setting in stage.model_settings if setting.stage != "grouper"),
+         tuple(sorted((name, digest) for name, digest in stage.prompt_sha256.items()
+                      if name != run.GROUPS_PROMPT.name)))
         for stage in data.processing
     }
 
@@ -217,7 +234,11 @@ def test_batch_of_105_matches_whole_engine_and_exports(tmp_path, monkeypatch):
     assert sum(attempt.stage == "unit" and attempt.status == "completed" for attempt in completed.attempts) == 102
     expected_dispatches = Counter(("analyze", document.source_id) for document in documents if not document.invalid)
     expected_dispatches.update(("check", document.source_id) for document in documents if document.view and not document.invalid)
-    assert completed.calls_used == len(runner.calls) == 207
+    # The companion firm's large- and small-cap calls form the one near-leaf cluster.
+    expected_dispatches[("near_leaf", ("US Large Cap", "US Small Cap"))] = 1
+    assert runner.calls[-1] == ("near_leaf", ("US Large Cap", "US Small Cap"))
+    assert completed.calls_used == len(runner.calls) == 208
+    assert completed.calls_remaining == frozen.proposed_call_limit - 208
     assert Counter(runner.calls) == expected_dispatches
     assert runner.companion_reads == list(companion_ids[1:])
 
@@ -273,13 +294,23 @@ def test_batch_of_105_matches_whole_engine_and_exports(tmp_path, monkeypatch):
     with monkeypatch.context() as standalone:
         standalone.chdir(manifest.parent)
         standalone.setattr(llm, "_default_runner", whole_runner)
+        # The standalone engine runs the batch plan's profile: the revised qualifier prompt.
         standalone.setattr("sys.argv", ["run", "--sources", str(manifest), "--run-id", "whole-batch",
-                                         "--out-root", str(whole_root), "--group-notes", str(whole_notes)])
+                                         "--out-root", str(whole_root), "--group-notes", str(whole_notes),
+                                         "--qualifier-experiment", "--qualifier-prompt-version", "revised"])
         assert run.main() == 0
     whole_run = whole_root / "whole-batch"
     output_paths = [whole_run / "output.csv"]
     whole_reconciled = whole_run / "reconciled"
-    whole = reconcile.run_reconcile(output_paths, use_llm=False, runner=whole_runner)
+    # The standalone reconciliation uses the plan's frozen reconciliation profile.
+    assert frozen.settings.reconcile == ModelSettings("codex", "gpt-6.2-sol", "medium")
+    assert (frozen.settings.reconcile_use_model, frozen.settings.reconcile_near_leaf,
+            frozen.settings.reconcile_qualifier_mode) == (True, True, True)
+    whole = reconcile.run_reconcile(
+        output_paths, engine="codex", model="gpt-6.2-sol", effort="medium", near_leaf=True, use_llm=True,
+        qualifier_experiment=True, runner=whole_runner,
+        context=RecordingContext("whole-batch", whole_run / "reconcile-model-records", "reconcile"),
+    )
     reconcile.write_outputs(whole, whole_reconciled, output_paths, include_client_export=False)
     whole_results = whole_reconciled / "results.json"
     whole_exports = whole_run / "exports"
@@ -292,7 +323,12 @@ def test_batch_of_105_matches_whole_engine_and_exports(tmp_path, monkeypatch):
     assert material == _material_results(baseline)
     assert _failure_rows(actual) == _failure_rows(baseline)
     assert _stage_settings(actual) == _stage_settings(baseline)
-    for name in ("output.csv", "failures.csv", "pagecheck-audit.csv", "reconcile-audit.csv"):
+    _, near_leaf_rows = read_csv(job / "reconciled/reconcile-nearleaf-audit.csv")
+    assert [(row["Firm"], row["original_leaf"], row["mapping_action"], row["relationship_verdict"]) for row in near_leaf_rows] == [
+        ("Companion Firm", "US Large Cap", "kept", "distinct"), ("Companion Firm", "US Small Cap", "kept", "distinct"),
+    ]
+    for name in ("output.csv", "failures.csv", "pagecheck-audit.csv", "reconcile-audit.csv",
+                 "reconcile-nearleaf-audit.csv", "taxonomy-coverage-review.csv"):
         assert read_csv(job / "reconciled" / name) == read_csv(whole_reconciled / name)
     _assert_export_twins(job / "exports", whole_exports)
 
@@ -316,14 +352,20 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
     actual = _load(job / "reconciled/results.json")
 
     monkeypatch.chdir(manifest.parent)
+    # The standalone engine runs the frozen plan's extraction profile.
     _, _, whole = run.run_pipeline(
-        sources=ingest.load_sources(manifest), engine="claude", run_id="whole-audit",
+        sources=ingest.load_sources(manifest), run_id="whole-audit",
         resolved_group_map={document.source_id: document.group for document in documents},
         runner=_FakeRunner(documents), out_root=tmp_path / "standalone",
+        **frozen.settings.pipeline_options(),
     )
     paths = [whole / "output.csv"]
     reconciled = whole / "reconciled"
-    result = reconcile.run_reconcile(paths, use_llm=False)
+    result = reconcile.run_reconcile(
+        paths, engine="codex", model="gpt-6.2-sol", effort="medium", near_leaf=True, use_llm=True,
+        qualifier_experiment=True, runner=_FakeRunner(documents),
+        context=RecordingContext("whole-audit", whole / "reconcile-model-records", "reconcile"),
+    )
     reconcile.write_outputs(result, reconciled, paths, include_client_export=False)
     baseline = _load(reconciled / "results.json")
 
@@ -332,6 +374,7 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
     ]
     assert _material_results(actual) == _material_results(baseline)
     assert _failure_rows(actual) == _failure_rows(baseline)
+    assert _stage_settings(actual) == _stage_settings(baseline)
     assert [document.document_version_id for document in actual.documents] == [
         document.document_version_id for document in baseline.documents
     ]
@@ -402,10 +445,344 @@ def test_notes_group_restarts_after_interrupted_checker_and_keeps_cumulative_lim
     assert [attempt.status for attempt in restarted] == ["interrupted", "failed", "completed"]
     assert len({attempt.attempt_id for attempt in restarted}) == 3
     assert runner.calls[limit:] == [("analyze", first), ("check", first), ("analyze", second), ("check", second),
-                                    ("analyze", pending), ("check", pending)]
-    assert ready.calls_used == 13 and runner.companion_reads == [second, second]
+                                    ("analyze", pending), ("check", pending), ("near_leaf", ("US Large Cap", "US Small Cap"))]
+    assert ready.calls_used == 14 and runner.companion_reads == [second, second]
     final = _load(job / "reconciled/results.json")
     assert [document.source_id for document in final.documents] == [finished, first, pending, second]
     [binding] = receipt.groups
     assert [document.group_id for document in final.documents] == [None, binding.group_id, None, binding.group_id]
     assert len(final.results) == 4
+
+
+_NEAR_LEAF = ("near_leaf", ("US Large Cap", "US Small Cap"))
+
+
+class _NearLeafFault(_FakeRunner):
+    """Answer the first near-leaf request with ``fault`` and every later one completely."""
+
+    def __init__(self, documents, fault):
+        super().__init__(documents)
+        self.fault = fault
+
+    def __call__(self, command, prompt):
+        completed = super().__call__(command, prompt)
+        if self.calls[-1] != _NEAR_LEAF or self.fault is None:
+            return completed
+        fault, self.fault = self.fault, None
+        if isinstance(fault, BaseException):
+            raise fault
+        returncode, stdout = fault
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
+
+
+def _no_dispatch(*_):
+    pytest.fail("Resume dispatched a model call")
+
+
+def _near_leaf_job(tmp_path):
+    """Two units hold one firm's large- and small-cap calls, which form one near-leaf cluster."""
+    documents = (
+        _Document(1, "Paired Firm"), _Document(2, "Paired Firm", leaf="US Small Cap"), _Document(3, "Single Firm"),
+    )
+    manifest = _write_inputs(tmp_path / "submission", documents)
+    job = tmp_path / "job"
+    frozen = batch.plan(manifest, job)
+    assert frozen.reconcile_call_allowance == 6
+    assert frozen.proposed_call_limit >= 6 + frozen.reconcile_call_allowance
+    return documents, job, frozen
+
+
+def _reconcile_attempts(progress):
+    return [attempt for attempt in progress.attempts if attempt.stage == "reconcile"]
+
+
+def _reconcile_records(job, attempt):
+    directory = job / "work/publications/reconcile" / attempt.attempt_id / "model-records"
+    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("attempt-*.json"))]
+    index = json.loads((directory / "index.json").read_text(encoding="utf-8"))
+    assert index["run_id"] == attempt.attempt_id
+    assert {entry["file"] for entry in index["attempts"]} == {
+        path.name for path in directory.glob("attempt-*.json")
+    }
+    return records
+
+
+def _assert_sealed_units(job, frozen):
+    store = JobStore(job)
+    for unit in frozen.units:
+        verify_unit(store, frozen, unit.unit_id)
+    unit_records = [json.loads(path.read_text(encoding="utf-8"))
+                    for path in (job / "work/units").rglob("model-records/attempt-*.json")]
+    assert unit_records and all(record["stage"] != "reconcile_nearleaf" for record in unit_records)
+
+
+def _near_leaf_audit(job):
+    _, rows = read_csv(job / "reconciled/reconcile-nearleaf-audit.csv")
+    return [(row["Firm"], row["original_leaf"], row["mapping_action"]) for row in rows]
+
+
+def test_reconciliation_calls_are_reserved_against_the_cumulative_limit(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    # An incomplete first answer needs a repair, which the limit no longer covers.
+    runner = _NearLeafFault(documents, (0, json.dumps({"clusters": [{"cluster_id": 0, "groups": []}]})))
+    limit = 7
+    with pytest.raises(BatchError, match="call limit exhausted"):
+        batch.start(job, batch.BatchAuthorization(frozen.job_id, frozen.sha256, limit), runner=runner)
+
+    exhausted = batch.status(job)
+    assert len(runner.calls) == exhausted.calls_used == limit and runner.calls[-1] == _NEAR_LEAF
+    assert exhausted.calls_remaining == 0 and exhausted.state.status == "failed"
+    assert not exhausted.state.outputs_ready and exhausted.completed_outputs == ()
+    [failed] = _reconcile_attempts(exhausted)
+    assert failed.status == "failed" and "call limit exhausted" in failed.error
+    assert [record["status"] for record in _reconcile_records(job, failed)] == ["parse_error"]
+    assert not (job / "reconciled").exists()
+
+    renewed = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    ready = batch.resume(job, renewed, runner=runner)
+    assert ready.state.outputs_ready and ready.completed_outputs == ("reconcile", "export")
+    assert runner.calls[limit:] == [_NEAR_LEAF]
+    assert ready.calls_used == limit + 1 and ready.calls_remaining == frozen.proposed_call_limit - limit - 1
+    kept, completed = _reconcile_attempts(ready)
+    assert kept == failed and completed.status == "completed"
+    assert [record["status"] for record in _reconcile_records(job, failed)] == ["parse_error"]
+    assert [record["status"] for record in _reconcile_records(job, completed)] == ["success"]
+    calls = read_calls(JobStore(job))
+    assert [(call.attempt_id, call.stage, call.status) for call in calls if call.stage == "reconcile_nearleaf"] == [
+        (failed.attempt_id, "reconcile_nearleaf", "parse_error"),
+        (completed.attempt_id, "reconcile_nearleaf", "success"),
+    ]
+    assert all((call.engine, call.model, call.effort) == ("codex", "gpt-6.2-sol", "medium")
+               for call in calls if call.stage == "reconcile_nearleaf")
+    assert _near_leaf_audit(job) == [("Paired Firm", "US Large Cap", "kept"), ("Paired Firm", "US Small Cap", "kept")]
+    _assert_sealed_units(job, frozen)
+
+
+def test_interrupted_reconciliation_resumes_in_a_new_attempt_with_authorization(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    runner = _FakeRunner(documents)
+    runner.interrupt_at = _NEAR_LEAF
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    with pytest.raises(KeyboardInterrupt):
+        batch.start(job, authorization, runner=runner)
+
+    interrupted = batch.status(job)
+    assert interrupted.state.status == "interrupted" and not interrupted.state.outputs_ready
+    assert interrupted.calls_used == len(runner.calls) == 7
+    assert all(source.status == "completed" for source in interrupted.sources)
+    [stopped] = _reconcile_attempts(interrupted)
+    assert stopped.status == "interrupted"
+    assert [record["status"] for record in _reconcile_records(job, stopped)] == ["interrupted"]
+
+    # Without a matching authorization, resume stops before any call.
+    for approval in (
+        None,
+        batch.BatchAuthorization(frozen.job_id, "0" * 64, frozen.proposed_call_limit),
+        batch.BatchAuthorization("f" * 32, frozen.sha256, frozen.proposed_call_limit),
+    ):
+        with pytest.raises(BatchError, match="authorization"):
+            batch.resume(job, approval, runner=_no_dispatch)
+    assert batch.status(job).calls_used == 7
+
+    runner.interrupt_at = None
+    ready = batch.resume(job, authorization, runner=runner)
+    assert ready.state.outputs_ready and ready.state.status == "completed"
+    assert runner.calls[7:] == [_NEAR_LEAF]
+    assert ready.calls_used == 8
+    assert sum(attempt.stage == "unit" for attempt in ready.attempts) == len(frozen.units)
+    kept, completed = _reconcile_attempts(ready)
+    assert kept == stopped and completed.status == "completed"
+    assert [record["status"] for record in _reconcile_records(job, stopped)] == ["interrupted"]
+    [record] = _reconcile_records(job, completed)
+    assert (record["status"], record["stage"], record["engine"], record["model"], record["effort"]) == (
+        "success", "reconcile_nearleaf", "codex", "gpt-6.2-sol", "medium",
+    )
+    assert _near_leaf_audit(job) == [("Paired Firm", "US Large Cap", "kept"), ("Paired Firm", "US Small Cap", "kept")]
+    _assert_sealed_units(job, frozen)
+    assert batch.status(job) == ready
+
+
+def test_prepared_reconciliation_is_promoted_without_new_calls(tmp_path, monkeypatch):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    runner = _FakeRunner(documents)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    original = batch_publish.os.rename
+
+    def rename(source, destination):
+        if Path(destination) == JobStore(job).path("reconciled"):
+            raise KeyboardInterrupt
+        original(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch_publish.os, "rename", rename)
+        with pytest.raises(KeyboardInterrupt):
+            batch.start(job, authorization, runner=runner)
+    assert runner.calls[-1] == _NEAR_LEAF and batch.status(job).calls_used == 7
+
+    ready = batch.resume(job, authorization, runner=_no_dispatch)
+    assert ready.state.outputs_ready and ready.calls_used == 7
+    [promoted] = _reconcile_attempts(ready)
+    assert promoted.status == "completed"
+    assert [record["status"] for record in _reconcile_records(job, promoted)] == ["success"]
+
+
+def test_transport_stop_halts_reconciliation_but_model_failures_degrade(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    runner = _NearLeafFault(documents, TransportStop("the request must never be sent"))
+    with pytest.raises(BatchError, match="must never be sent"):
+        batch.start(job, authorization, runner=runner)
+    stopped = batch.status(job)
+    assert stopped.state.status == "failed" and not stopped.state.outputs_ready
+    [failed] = _reconcile_attempts(stopped)
+    assert failed.status == "failed" and not (job / "reconciled").exists()
+
+    # An engine failure is an ordinary model outcome: its cluster needs a human.
+    runner.fault = (1, "")
+    ready = batch.resume(job, authorization, runner=runner)
+    assert ready.state.outputs_ready and ready.calls_used == 8
+    assert runner.calls[6:] == [_NEAR_LEAF, _NEAR_LEAF]
+    _, completed = _reconcile_attempts(ready)
+    assert [record["status"] for record in _reconcile_records(job, completed)] == ["engine_error"]
+    assert _near_leaf_audit(job) == [
+        ("Paired Firm", "US Large Cap", "needs_human"), ("Paired Firm", "US Small Cap", "needs_human"),
+    ]
+
+
+def test_reconciliation_dispatches_only_near_leaf_judgments(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    store = JobStore(job)
+    with store.writer() as writer:
+        dispatch = BatchDispatch.for_batch(writer, frozen, authorization)
+        attempt = writer.begin_attempt("reconcile", frozen.sha256)
+        records = writer.path(f"work/publications/reconcile/{attempt.attempt_id}/model-records")
+        context = dispatch.bind(attempt, RecordingContext(attempt.attempt_id, records, "reconcile"))
+        checker = frozen.settings.checker
+        with pytest.raises(DispatchError, match="Only the near-leaf step"):
+            llm.call_parsed(
+                run.CHECK_PROMPT, {"candidates": []}, engine=checker.engine, model=checker.model,
+                effort=checker.effort, parser=llm.parse_verdicts, runner=_no_dispatch,
+                context=context.for_stage("checker"),
+            )
+        assert dispatch.used == 0
+    assert read_calls(store) == ()
+
+
+def test_resumed_reconciliation_keeps_the_batch_identity_of_an_uninterrupted_run(tmp_path):
+    documents, job, frozen = _near_leaf_job(tmp_path)
+    copy = tmp_path / "uninterrupted-job"
+    shutil.copytree(job, copy)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    assert batch.status(copy).plan == frozen
+    assert batch.start(copy, authorization, runner=_FakeRunner(documents)).state.outputs_ready
+    uninterrupted = _load(copy / "reconciled/results.json")
+
+    runner = _FakeRunner(documents)
+    runner.interrupt_at = _NEAR_LEAF
+    with pytest.raises(KeyboardInterrupt):
+        batch.start(job, authorization, runner=runner)
+    runner.interrupt_at = None
+    ready = batch.resume(job, authorization, runner=runner)
+    stopped, completed = _reconcile_attempts(ready)
+    assert stopped.status == "interrupted" and completed.status == "completed"
+    resumed = _load(job / "reconciled/results.json")
+
+    # The job id, not the reconciliation attempt, labels the published results.
+    assert resumed.batch.label == uninterrupted.batch.label == frozen.job_id
+    assert resumed.batch.batch_id == uninterrupted.batch.batch_id
+    assert resumed.batch.batch_id == results.batch_id(frozen.job_id, (
+        document.document_version_id for document in resumed.documents))
+    assert _material_results(resumed) == _material_results(uninterrupted)
+    assert [record["run_id"] for record in _reconcile_records(job, completed)] == [completed.attempt_id]
+
+
+class _NearLeafMerge(_FakeRunner):
+    """Judge every near-leaf cluster as one claim on the large-cap leaf.
+
+    A cluster whose rows hold different views names the large-cap row as primary.
+    """
+
+    def __call__(self, command, prompt):
+        inputs = json.loads(prompt.rsplit("## Machine-readable inputs\n", 1)[1])
+        if "clusters" not in inputs:
+            return super().__call__(command, prompt)
+        self.calls.append(("near_leaf", tuple(row["leaf"] for cluster in inputs["clusters"] for row in cluster["rows"])))
+        verdicts = []
+        for cluster in inputs["clusters"]:
+            rows = cluster["rows"]
+            primary = next(row["row_id"] for row in rows if row["leaf"] == "US Large Cap")
+            verdicts.append({"cluster_id": cluster["cluster_id"], "groups": [{
+                "member_row_ids": [row["row_id"] for row in rows], "relationship": reconcile.NL_SAME_CLAIM,
+                "canonical_leaf": "US Large Cap",
+                "primary_row_id": primary if len({row["view"] for row in rows}) > 1 else None,
+                "reason": "The notes describe one allocation to US equities.",
+            }]})
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"clusters": verdicts}), stderr="")
+
+
+def test_near_leaf_merges_match_the_standalone_engine(tmp_path, monkeypatch):
+    documents = (
+        _Document(1, "Merged Firm"), _Document(2, "Merged Firm", leaf="US Small Cap"),
+        _Document(3, "Primary Firm"), _Document(4, "Primary Firm", leaf="US Small Cap", view="U"),
+        _Document(5, "Single Firm"),
+    )
+    manifest = _write_inputs(tmp_path / "submission", documents)
+    job = tmp_path / "job"
+    monkeypatch.chdir(tmp_path)
+    frozen = batch.plan(manifest, job)
+    assert (frozen.settings.reconcile_use_model, frozen.settings.reconcile_near_leaf,
+            frozen.settings.reconcile_qualifier_mode) == (True, True, True)
+    reconcile_model = frozen.settings.reconcile
+    runner = _NearLeafMerge(documents)
+    authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
+    done = batch.start(job, authorization, runner=runner)
+    assert done.state.outputs_ready and done.completed_outputs == ("reconcile", "export")
+    near_leaf_calls = [leaves for kind, leaves in runner.calls if kind == "near_leaf"]
+    assert near_leaf_calls == [("US Large Cap", "US Small Cap", "US Large Cap", "US Small Cap")]
+    actual = _load(job / "reconciled/results.json")
+
+    monkeypatch.chdir(manifest.parent)
+    standalone_runner = _NearLeafMerge(documents)
+    # The standalone engine runs the frozen plan's extraction profile.
+    _, _, whole = run.run_pipeline(
+        sources=ingest.load_sources(manifest), run_id="whole-merge",
+        runner=standalone_runner, out_root=tmp_path / "standalone",
+        **frozen.settings.pipeline_options(),
+    )
+    paths = [whole / "output.csv"]
+    reconciled = whole / "reconciled"
+    result = reconcile.run_reconcile(
+        paths, engine=reconcile_model.engine, model=reconcile_model.model, effort=reconcile_model.effort,
+        near_leaf=True, use_llm=True, qualifier_experiment=True, runner=standalone_runner,
+        context=RecordingContext("whole-merge", whole / "reconcile-model-records", "reconcile"),
+    )
+    reconcile.write_outputs(result, reconciled, paths, include_client_export=False)
+    baseline = _load(reconciled / "results.json")
+    assert [leaves for kind, leaves in standalone_runner.calls if kind == "near_leaf"] == near_leaf_calls
+
+    material = _material_results(actual)
+    assert material == _material_results(baseline)
+    assert _stage_settings(actual) == _stage_settings(baseline)
+    assert [(row[0], row[1], row[2], row[5]) for row in material] == [
+        ("Merged Firm", "US Large Cap", "O", "review"), ("Primary Firm", "US Large Cap", "O", "review"),
+        ("Single Firm", "US Large Cap", "O", "none"),
+    ]
+    by_firm = {row[0]: row for row in material}
+    for firm, numbers in (("Merged Firm", (1, 2)), ("Primary Firm", (3, 4))):
+        assert [spans for _, spans, *_ in by_firm[firm][-1]] == [(documents[n - 1].quote,) for n in numbers]
+    assert _failure_rows(actual) == _failure_rows(baseline)
+    assert Counter(item.reason_code for item in actual.failures) == {
+        "near_leaf_merged": 1, "near_leaf_superseded": 1,
+    }
+    _, near_leaf_rows = read_csv(job / "reconciled/reconcile-nearleaf-audit.csv")
+    assert [(row["Firm"], row["original_leaf"], row["canonical_leaf"], row["mapping_action"])
+            for row in near_leaf_rows] == [
+        ("Merged Firm", "US Large Cap", "US Large Cap", "winner"),
+        ("Merged Firm", "US Small Cap", "US Large Cap", "merged"),
+        ("Primary Firm", "US Large Cap", "US Large Cap", "winner"),
+        ("Primary Firm", "US Small Cap", "US Large Cap", "superseded"),
+    ]
+    for name in ("output.csv", "failures.csv", "pagecheck-audit.csv", "reconcile-audit.csv",
+                 "reconcile-nearleaf-audit.csv", "taxonomy-coverage-review.csv"):
+        assert read_csv(job / "reconciled" / name) == read_csv(reconciled / name)

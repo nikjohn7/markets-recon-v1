@@ -6,14 +6,15 @@ matching assertion here fails. The matrix (see the build instructions / STATE.md
 
     analyze              codex / gpt-6.2-sol  / high
     checker              claude / claude-opus-5-5  / high
-    arbiter (conflict)   claude / claude-haiku-5-5 / high
+    arbiter (conflict)   claude / claude-sonnet-5-5 / high
     grouper              codex / gpt-6-luna   / high
-    quote visual verify  codex / gpt-6-luna   / high     (luna family: A/B winner 17/18 vs sonnet 9/18)
+    quote visual verify  claude / claude-haiku-5-5 / high (also the qualifier page check)
     preflight            claude / claude-sonnet-5-5 / low
     reconcile scope gate claude / claude-opus-5-5   / medium
     summarize digest     claude / claude-sonnet-5-5 / medium (pinned id)
     summarize firmpages  claude / claude-sonnet-5-5 / high  (pinned id)
-    shared-evidence gate claude / claude-opus-5-5   / medium (2026-10, checker-tier judgment)
+    shared-evidence gate codex / gpt-6.1-terra / high
+    batch reconcile      codex / gpt-6.2-sol  / medium (frozen in batch plans; near-leaf step only)
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ class RunCliMatrixTest(unittest.TestCase):
             (args.checker_engine, args.checker_model, args.checker_effort),
         )
         self.assertEqual(
-            ("claude", "claude-haiku-5-5", "high"),
+            ("claude", "claude-sonnet-5-5", "high"),
             (args.arbiter_engine, args.arbiter_model, args.arbiter_effort),
         )
         self.assertEqual(
@@ -42,13 +43,14 @@ class RunCliMatrixTest(unittest.TestCase):
             (args.grouper_engine, args.grouper_model, args.grouper_effort),
         )
         self.assertEqual(
-            ("codex", "gpt-6-luna", "high"),
+            ("claude", "claude-haiku-5-5", "high"),
             (args.quote_visual_engine, args.quote_visual_model, args.quote_visual_effort),
         )
         self.assertEqual(
-            ("claude", "claude-opus-5-5", "medium"),
+            ("codex", None, "high"),  # resolved per engine in main()
             (args.evidence_engine, args.evidence_model, args.evidence_effort),
         )
+        self.assertFalse(args.checker_context)
         self.assertFalse(args.no_evidence_gate)  # the gate is on by default
 
     def test_bare_run_analyzes_with_the_current_sol_model(self) -> None:
@@ -67,6 +69,42 @@ class RunCliMatrixTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 run.main()
         self.assertEqual(("codex", "gpt-6.2-sol", "high"), (seen["engine"], seen["model"], seen["effort"]))
+        self.assertEqual(
+            ("codex", "gpt-6.1-terra", "high"),
+            (seen["evidence_engine"], seen["evidence_model"], seen["evidence_effort"]),
+        )
+
+    def test_claude_evidence_engine_does_not_inherit_the_codex_model(self) -> None:
+        from unittest.mock import patch
+        from marketsrecon import run
+
+        argv = ["run", "--sources", "sources.csv", "--run-id", "x", "--evidence-engine", "claude"]
+        with patch.object(run, "run_pipeline") as pipeline, \
+                patch.object(run, "load_sources", return_value=[]), patch("sys.argv", argv):
+            with self.assertRaises(SystemExit):
+                run.main()
+        pipeline.assert_not_called()
+
+    def test_pipeline_defaults_match_the_cli_matrix(self) -> None:
+        from marketsrecon import run
+
+        args = build_parser().parse_args(["--sources", "sources.csv", "--run-id", "x"])
+        defaults = run.run_pipeline.__kwdefaults__
+        for prefix in ("checker", "arbiter", "grouper", "quote_visual", "evidence"):
+            for field in ("engine", "model", "effort"):
+                value = getattr(args, f"{prefix}_{field}")
+                if (prefix, field, value) == ("evidence", "model", None):
+                    value = run.sharedevidence.DEFAULT_MODEL  # main() resolves the codex default
+                self.assertEqual(value, defaults[f"{prefix}_{field}"])
+        self.assertEqual(args.checker_context, defaults["checker_context"])
+        self.assertEqual(not args.no_evidence_gate, defaults["evidence_gate"])
+
+    def test_codex_allowlist_includes_the_evidence_gate_model(self) -> None:
+        from marketsrecon import llm
+
+        self.assertIn("gpt-6.1-terra", llm.CODEX_MODELS)
+        self.assertEqual(("gpt-6.1-terra", "high"), resolve_engine_settings("codex", "gpt-6.1-terra", "high"))
+        self.assertEqual("gpt-5.5", llm.DEFAULT_CODEX_MODEL)
 
     def test_claude_requires_explicit_model(self) -> None:
         args = build_parser().parse_args(["--sources", "sources.csv", "--run-id", "x", "--engine", "claude"])

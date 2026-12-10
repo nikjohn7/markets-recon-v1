@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 
 from marketsrecon import ingest, provenance, run
@@ -14,9 +15,17 @@ from marketsrecon.recording import content_hash
 from marketsrecon.resources import PACKAGE_ROOT
 
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 DEFAULT_OUTPUTS = ("reconcile", "export")
 MODEL_STAGES = ("analyze", "checker", "arbiter", "quote_visual", "evidence")
+RECONCILE_STAGE = "reconcile"
+# Batch reconciliation profile: only the near-leaf step calls the model.
+DEFAULT_RECONCILE_ENGINE = "codex"
+DEFAULT_RECONCILE_MODEL = "gpt-6.2-sol"
+DEFAULT_RECONCILE_EFFORT = "medium"
+# Near-leaf allowance: one request per four sources, two passes, each with up to two repairs.
+RECONCILE_REPAIR_ATTEMPTS = 2
+RECONCILE_SOURCES_PER_ALLOWANCE = 4
 
 
 class BatchError(RuntimeError):
@@ -202,6 +211,8 @@ class ModelSettings:
 
 
 def default_model_settings(stage: str) -> ModelSettings:
+    if stage == RECONCILE_STAGE:
+        return ModelSettings(DEFAULT_RECONCILE_ENGINE, DEFAULT_RECONCILE_MODEL, DEFAULT_RECONCILE_EFFORT)
     if stage not in (*MODEL_STAGES, "grouper"):
         raise BatchError(f"Unknown model stage: {stage}")
     parser = run.build_parser()
@@ -210,6 +221,8 @@ def default_model_settings(stage: str) -> ModelSettings:
     model = parser.get_default(f"{prefix}model")
     if stage == "analyze" and engine == "codex" and model is None:
         model = run.DEFAULT_ANALYZE_CODEX_MODEL
+    if stage == "evidence" and engine == "codex" and model is None:
+        model = run.sharedevidence.DEFAULT_MODEL
     model, effort = resolve_engine_settings(engine, model, parser.get_default(f"{prefix}effort"))
     return ModelSettings(engine, model, effort)
 
@@ -224,20 +237,37 @@ class ExtractionSettings:
     checker_context: bool
     evidence_gate: bool
     text_layout: str
+    text_target_chars: int
+    text_max_chars: int
     analyze_prompt: str
+    reconcile: ModelSettings
+    reconcile_use_model: bool
+    reconcile_near_leaf: bool
+    reconcile_qualifier_mode: bool
 
     @classmethod
     def from_payload(cls, payload: dict) -> ExtractionSettings:
-        return cls(**{key: ModelSettings(**value) if key in MODEL_STAGES else value
+        return cls(**{key: ModelSettings(**value) if key in (*MODEL_STAGES, RECONCILE_STAGE) else value
                       for key, value in payload.items()})
 
+    @property
+    def reconcile_calls_model(self) -> bool:
+        return self.reconcile_use_model and self.reconcile_near_leaf
+
     def verify(self) -> None:
-        for stage in MODEL_STAGES:
+        for stage in (*MODEL_STAGES, RECONCILE_STAGE):
             getattr(self, stage).verify()
-        if type(self.checker_context) is not bool or type(self.evidence_gate) is not bool:
+        switches = (self.checker_context, self.evidence_gate, self.reconcile_use_model,
+                    self.reconcile_near_leaf, self.reconcile_qualifier_mode)
+        if any(type(value) is not bool for value in switches):
             raise BatchError("Frozen extraction switches must be boolean")
         if self.text_layout not in ingest.TEXT_LAYOUTS:
             raise BatchError("Frozen text layout cannot be honored")
+        # The engine splits whole documents at its own fixed sizes only.
+        if (type(self.text_target_chars) is not int or type(self.text_max_chars) is not int
+                or (self.text_target_chars, self.text_max_chars)
+                != (ingest.WHOLE_DOCUMENT_TARGET_CHARS, ingest.WHOLE_DOCUMENT_MAX_CHARS)):
+            raise BatchError("Frozen text sizes cannot be honored")
         prompt = Path(self.analyze_prompt)
         if prompt.parts != ("prompts", prompt.name) or not (PACKAGE_ROOT / prompt).is_file():
             raise BatchError("Frozen extraction prompt cannot be honored")
@@ -262,7 +292,13 @@ def default_extraction_settings() -> ExtractionSettings:
         checker_context=parser.get_default("checker_context"),
         evidence_gate=not parser.get_default("no_evidence_gate"),
         text_layout=parser.get_default("text_layout") or ingest.DEFAULT_TEXT_LAYOUT,
-        analyze_prompt=run.ANALYZE_PROMPT.relative_to(PACKAGE_ROOT).as_posix(),
+        text_target_chars=ingest.WHOLE_DOCUMENT_TARGET_CHARS,
+        text_max_chars=ingest.WHOLE_DOCUMENT_MAX_CHARS,
+        analyze_prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT.relative_to(PACKAGE_ROOT).as_posix(),
+        reconcile=default_model_settings(RECONCILE_STAGE),
+        reconcile_use_model=True,
+        reconcile_near_leaf=True,
+        reconcile_qualifier_mode=True,
     )
 
 
@@ -353,7 +389,17 @@ def build_units(
     return tuple(units)
 
 
-def proposed_call_limit(manifest: FrozenManifest, grouping_calls: int) -> int:
+def reconcile_call_allowance(manifest: FrozenManifest, settings: ExtractionSettings) -> int:
+    """Budget two passes of near-leaf requests, each with its repair calls."""
+    if not settings.reconcile_calls_model:
+        return 0
+    requests = max(1, ceil(len(manifest.sources) / RECONCILE_SOURCES_PER_ALLOWANCE))
+    return 2 * (1 + RECONCILE_REPAIR_ATTEMPTS) * requests
+
+
+def proposed_call_limit(
+    manifest: FrozenManifest, grouping_calls: int, reconcile_calls: int = 0,
+) -> int:
     """Budget for two full passes, including repair calls and headroom for judgments."""
     per_source = 0
     for source in manifest.sources:
@@ -362,7 +408,7 @@ def proposed_call_limit(manifest: FrozenManifest, grouping_calls: int) -> int:
         markdown_units = 1 + source.local_file.size // 1_000
         pdf_units = 0 if source.pdf_file is None else 1 + source.pdf_file.size // 4_000
         per_source += max(100, 24 * (markdown_units + pdf_units))
-    return grouping_calls + 2 * per_source
+    return grouping_calls + 2 * per_source + reconcile_calls
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,8 +421,8 @@ class BatchPlan:
     units: tuple[BatchUnit, ...]
     grouping: GroupBinding | None
     outputs: tuple[str, ...]
+    reconcile_call_allowance: int
     proposed_call_limit: int
-    reconcile_mode: str
     export_stem: str
 
     @property
@@ -385,6 +431,13 @@ class BatchPlan:
 
     @classmethod
     def from_payload(cls, payload: dict) -> BatchPlan:
+        if isinstance(payload, dict) and type(payload.get("schema_version")) is int \
+                and payload["schema_version"] < PLAN_VERSION:
+            raise BatchError(
+                f"This job's plan was frozen by an earlier engine version (plan version "
+                f"{payload['schema_version']}); this engine cannot run, resume, inspect, or summarize it. "
+                "Freeze a new plan in a new job directory."
+            )
         try:
             data = dict(payload)
             data.update(
@@ -406,11 +459,13 @@ class BatchPlan:
     def verify(self) -> None:
         if self.schema_version != PLAN_VERSION or self.outputs not in (("reconcile",), DEFAULT_OUTPUTS):
             raise BatchError("Frozen plan version or outputs cannot be honored")
-        if self.reconcile_mode != "exact" or self.export_stem != "output-client":
+        if self.export_stem != "output-client":
             raise BatchError("Frozen publication settings cannot be honored")
         if self.units != build_units(self.manifest, self.grouping):
             raise BatchError("Frozen processing units do not match the manifest")
         self.settings.verify()
+        if self.reconcile_call_allowance != reconcile_call_allowance(self.manifest, self.settings):
+            raise BatchError("Frozen reconciliation call allowance does not match the plan")
         if self.implementation != engine_hashes():
             raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
         self.manifest.verify()
@@ -424,9 +479,11 @@ def build_plan(
     grouping_calls: int = 0,
 ) -> BatchPlan:
     options = settings if settings is not None else default_extraction_settings()
+    reconcile_calls = reconcile_call_allowance(manifest, options)
     plan = BatchPlan(
         PLAN_VERSION, job_id, manifest, options, engine_hashes(), build_units(manifest, grouping), grouping,
-        tuple(outputs), proposed_call_limit(manifest, grouping_calls), "exact", "output-client",
+        tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls),
+        "output-client",
     )
     plan.verify()
     return plan

@@ -41,7 +41,7 @@ def _unit(writer, plan):
     return writer.begin_attempt("unit", plan.sha256, unit_id=plan.units[0].unit_id)
 
 
-def _submit(context, options, runner, *, prompt=run.ANALYZE_PROMPT, repairs=2):
+def _submit(context, options, runner, *, prompt=run.QUALIFIER_REVISED_ANALYZE_PROMPT, repairs=2):
     return llm.call_parsed(
         prompt, {}, engine=options.engine, model=options.model, effort=options.effort, runner=runner,
         context=context, parser=json.loads, max_repair_attempts=repairs,

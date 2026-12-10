@@ -91,7 +91,8 @@ def test_authorized_recovery_finishes_a_saved_group_response(grouping, monkeypat
     assert batch.resolve_grouping(store.root, request.sha256, approved, runner=runner) == binding
     frozen = batch.plan(source_csv, store.root, notes_path=notes)
     assert frozen.grouping == binding
-    assert frozen.proposed_call_limit == proposed_call_limit(request.manifest, 0) + 1
+    assert frozen.reconcile_call_allowance == 2 * (1 + 2) * 1
+    assert frozen.proposed_call_limit == proposed_call_limit(request.manifest, 0, frozen.reconcile_call_allowance) + 1
     (finished,) = store.attempts()
     assert finished.attempt_id == attempt.attempt_id and finished.status == "completed"
     assert read_calls(store) == (call,)

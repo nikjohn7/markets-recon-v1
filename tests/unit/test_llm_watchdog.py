@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from marketsrecon import llm, llm_watchdog as watchdog, run
+from marketsrecon.cli_transport import CliTransport
 from marketsrecon.recording import RecordingContext
 from tests.unit.test_run import _ingested_md, _md_source
 
@@ -63,34 +64,42 @@ def test_codex_counts_item_milestones_and_strictly_advancing_plans():
     assert stream.deadline == 1_870
 
 
+_ECHO = (
+    "import hashlib, sys; data = sys.stdin.buffer.read(); "
+    "sys.stdout.buffer.write(bytes.fromhex(sys.argv[1])); "
+    "sys.stderr.write(hashlib.sha256(data).hexdigest())"
+)
+
+
+def _transport(tmp_path, stdout, captured):
+    """A real local process stands in for the model CLI and echoes canned output."""
+    def launch(argv, **settings):
+        captured.append((argv, settings))
+        return subprocess.Popen([sys.executable, "-c", _ECHO, stdout.encode().hex()], **settings)
+
+    environ = {"HOME": str(tmp_path / "home"), "PATH": os.environ.get("PATH", ""), "UNRELATED_SECRET": "x"}
+    return CliTransport(launch=launch, environ=environ, scratch_root=tmp_path)
+
+
 @pytest.mark.parametrize("engine", ["claude", "codex"])
 def test_default_transport_delivers_large_prompt_and_keeps_replay_argv(engine, monkeypatch, tmp_path):
     model = "claude-opus-5-5" if engine == "claude" else "gpt-6.2-sol"
     prompt_path = tmp_path / "prompt.md"
     prompt_path.write_text("évidence\n" * 20_000, encoding="utf-8")
     captured = []
-    clip = "{\"text\":\"with a Unicode separator inside\"}"
+    clip = "{\"text\":\"with a Unicode separator\u2028inside\"}"
     usage = {"input_tokens": 45, "output_tokens": 77}
-    terminal = {"type": "result", "result": clip, "is_error": False,
+    terminal = {"type": "result", "result": clip, "is_error": False, "num_turns": 1,
                 "usage": usage, "total_cost_usd": 0.01, "modelUsage": {model: {}}}
-    events = ([{"type": "system", "subtype": "init"}, terminal] if engine == "claude" else
-              [{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": clip}},
+    events = ([{"type": "system", "subtype": "init"},
+               {"type": "assistant", "message": {"content": [{"type": "text", "text": clip}],
+                                                 "stop_reason": "end_turn"}}, terminal]
+              if engine == "claude" else
+              [{"type": "thread.started"}, {"type": "turn.started"},
+               {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": clip}},
                {"type": "turn.completed", "usage": usage}])
     expected_stdout = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events)
-
-    def start(argv, *, engine, stdin_prompt):
-        captured.append((argv, stdin_prompt))
-        assert len(stdin_prompt.encode("utf-8")) > 200_000
-        script = (
-            "import hashlib, sys; data = sys.stdin.buffer.read(); "
-            "assert hashlib.sha256(data).hexdigest() == sys.argv[1]; "
-            "sys.stdout.buffer.write(bytes.fromhex(sys.argv[2])); sys.stderr.write('diagnostics')"
-        )
-        completed = watchdog.run_cli([sys.executable, "-c", script, hashlib.sha256(stdin_prompt.encode()).hexdigest(),
-                                      expected_stdout.encode().hex()], engine=engine, stdin_prompt=stdin_prompt)
-        return subprocess.CompletedProcess(argv, completed.returncode, completed.stdout, completed.stderr)
-
-    monkeypatch.setattr(llm, "run_cli", start)
+    monkeypatch.setattr(llm, "_default_runner", _transport(tmp_path, expected_stdout, captured))
     context = RecordingContext("synthetic", tmp_path / "records", "test")
     result = llm.call_parsed(prompt_path, {}, engine=engine, model=model, effort="high",
                              context=context, parser=json.loads)
@@ -98,21 +107,28 @@ def test_default_transport_delivers_large_prompt_and_keeps_replay_argv(engine, m
     assert result.payload == json.loads(clip)
     assert record["response_text"] == clip
     assert record["raw_stdout"] == expected_stdout
-    assert record["raw_stderr"] == "diagnostics"
+    assert len(record["full_prompt"].encode("utf-8")) > 200_000
+    assert record["raw_stderr"] == hashlib.sha256(record["full_prompt"].encode("utf-8")).hexdigest()
     assert record["usage"] == {"source": "provider_reported", **usage}
-    command, stdin_prompt = captured[0]
-    canonical = llm.ENGINE_CONFIGS[engine].command(stdin_prompt, model=model, effort="high")
+    [(command, settings)] = captured
+    canonical = llm.ENGINE_CONFIGS[engine].command(record["full_prompt"], model=model, effort="high")
     assert record["command"] == canonical
-    assert record["full_prompt"] == stdin_prompt
-    assert record["transport_command"] == command
-    assert record["prompt_transport"] == "stdin"
+    transport = record["transport"]
+    assert transport["argv"] == command
+    assert transport["prompt_transport"] == "stdin"
+    assert transport["route"] == "text"
+    assert "UNRELATED_SECRET" not in settings["env"]
+    assert not list(tmp_path.glob("marketsrecon-call-*"))
     if engine == "claude":
-        assert command == ["claude", "-p", "--output-format", "stream-json", "--verbose",
-                           "--include-partial-messages", "--model", model, "--effort", "high"]
+        assert command[:10] == ["claude", "-p", "--output-format", "stream-json", "--verbose",
+                                "--include-partial-messages", "--model", model, "--effort", "high"]
+        assert command[command.index("--max-turns") + 1] == "1"
+        assert transport["output_token_limit"] == 128_000
         assert llm.claude_result(expected_stdout) == terminal
         assert record["provider_reported_cost_usd"] == 0.01
     else:
-        assert command == [*canonical[:-1], "-"]
+        assert command[:3] == ["codex", "-a", "never"] and command[-2:] == ["--", "-"]
+        assert transport["output_token_limit"] is None
         assert record["provider_reported_cost_usd"] is None
 
 
@@ -124,18 +140,13 @@ def test_claude_missing_or_error_result_is_an_engine_error_without_repair(with_r
                        "usage": {"input_tokens": 33}, "total_cost_usd": 0.03})
     stdout = "".join(json.dumps(event) + "\n" for event in events)
     calls = []
-
-    def fake(command, **options):
-        calls.append(command)
-        return subprocess.CompletedProcess(command, 0, stdout, "")
-
-    monkeypatch.setattr(llm, "run_cli", fake)
+    monkeypatch.setattr(llm, "_default_runner", _transport(tmp_path, stdout, calls))
     context = RecordingContext("synthetic", tmp_path / "records", "test")
     prompt = tmp_path / "prompt.md"
     prompt.write_text("Synthetic request")
     message = "provider stopped" if with_result else "without a valid terminal result"
     with pytest.raises(RuntimeError, match=message) as error:
-        llm.call_parsed(prompt, {}, engine="claude", parser=json.loads, context=context)
+        llm.call_parsed(prompt, {}, engine="claude", model="claude-opus-5-5", parser=json.loads, context=context)
     assert len(calls) == 1
     record = json.loads(error.value.record_paths[0].read_bytes())
     assert record["status"] == "engine_error"
@@ -171,16 +182,15 @@ def test_cli_makes_progress_then_stalls_is_recorded_and_stops_its_process_group(
     launches = []
     acknowledged_pids = []
 
-    def start(argv, **options):
-        def launch(command, **settings):
-            process = subprocess.Popen(command, pass_fds=(writer,), **settings)
-            launches.append(process)
-            return process
+    def launch(command, **settings):
+        process = subprocess.Popen([sys.executable, "-c", script, str(writer), inherited_child],
+                                   pass_fds=(writer,), **settings)
+        launches.append(process)
+        return process
 
-        return watchdog.run_cli([sys.executable, "-c", script, str(writer), inherited_child],
-                                launch=launch, on_start=acknowledged_pids.append, **options)
-
-    monkeypatch.setattr(llm, "run_cli", start)
+    environ = {"HOME": str(tmp_path / "home"), "PATH": os.environ.get("PATH", "")}
+    monkeypatch.setattr(llm, "_default_runner", CliTransport(
+        launch=launch, environ=environ, scratch_root=tmp_path, on_start=acknowledged_pids.append))
     context = RecordingContext("synthetic", tmp_path / "records", "run")
     source = _md_source("s1", "Synthetic", "Synthetic outlook")
     work = tmp_path / "work"
@@ -188,7 +198,7 @@ def test_cli_makes_progress_then_stalls_is_recorded_and_stops_its_process_group(
     try:
         try:
             candidates, failures = run.analyze_source(ingested, work, taxonomy_block="", brain_text="",
-                                                      engine="claude", context=context)
+                                                      engine="claude", model="claude-opus-5-5", context=context)
         finally:
             os.close(writer)
         assert not candidates
@@ -213,3 +223,24 @@ def test_cli_makes_progress_then_stalls_is_recorded_and_stops_its_process_group(
     assert '"type":"ping"' in record["raw_stdout"]
     assert "local diagnostic" in record["raw_stderr"]
     assert record["usage"] is None
+
+
+def test_codex_model_defaults_to_the_allowlist_default_on_the_transport(tmp_path):
+    from marketsrecon.cli_transport import TransportResult
+
+    seen = []
+
+    class Runner:
+        def check_request(self, request):
+            seen.append(request.model)
+
+        def run_request(self, request):
+            completed = subprocess.CompletedProcess(request.command, 0, '{"ok": true}', "")
+            return TransportResult(completed, {"route": "text"})
+
+    prompt_path = tmp_path / "prompt.md"
+    prompt_path.write_text("synthetic\n", encoding="utf-8")
+    context = RecordingContext("synthetic", tmp_path / "records", "test")
+    llm.call_parsed(prompt_path, {}, engine="codex", model=None, effort="high",
+                    runner=Runner(), context=context, parser=lambda text: text)
+    assert seen == [llm.DEFAULT_CODEX_MODEL]

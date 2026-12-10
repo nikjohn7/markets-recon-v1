@@ -131,7 +131,7 @@ def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
     verified = verify_units(store, frozen, attempts, calls, active=active)
     publications = None
     if not active or len(verified) == len(frozen.units):
-        publications = verify_publications(store, frozen, verified)
+        publications = verify_publications(store, frozen, verified, calls)
     return _status(store, state, frozen, attempts, verified, publications, active=active, calls_used=len(calls))
 
 
@@ -180,7 +180,7 @@ def _process(
         attempts = writer.attempts()
         calls = read_calls(writer, recover_outcomes=False)
         verified = verify_units(writer, frozen, attempts, calls)
-        publications = verify_publications(writer, frozen, verified)
+        publications = verify_publications(writer, frozen, verified, calls)
         dispatch = BatchDispatch.for_batch(writer, frozen, authorization)
         if state.outputs_ready:
             return _status(writer, state, frozen, attempts, verified, publications, active=False, calls_used=len(calls))
@@ -197,9 +197,11 @@ def _process(
             _verify_plan(writer, frozen)
             calls = read_calls(writer, recover_outcomes=False)
             verified = verify_units(writer, frozen, writer.attempts(), calls)
-            publications = publish(writer, frozen, verified, publications)
+            publications = publish(writer, frozen, verified, publications, dispatch=dispatch, runner=runner)
             if publications.completed_outputs != frozen.outputs:
                 raise BatchError("Publication did not complete every selected output")
+            # Reconciliation may have reserved near-leaf calls since the last read.
+            calls = read_calls(writer, recover_outcomes=False)
         except (KeyboardInterrupt, SystemExit):
             writer.update_state(status="interrupted", error="Job stopped before completion")
             raise

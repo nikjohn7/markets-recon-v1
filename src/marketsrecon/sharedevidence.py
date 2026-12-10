@@ -20,6 +20,7 @@ selected output directory.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -39,10 +40,10 @@ from marketsrecon.llm import Runner
 from marketsrecon.resources import PROMPTS_DIR
 SELECT_EVIDENCE_PROMPT = PROMPTS_DIR / "select_evidence_leaf.md"
 
-# Model matrix (checker-tier judgment; same as the checker and reconcile gate).
-DEFAULT_ENGINE = "claude"
-DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_EFFORT = "medium"
+# Model matrix default for the shared-evidence gate.
+DEFAULT_ENGINE = "codex"
+DEFAULT_MODEL = "gpt-6.1-terra"
+DEFAULT_EFFORT = "high"
 
 REASON_WEAKER_FIT = "shared_evidence_weaker_fit"
 
@@ -182,6 +183,34 @@ def parse_select_evidence(raw_response: str) -> dict[int, GroupVerdict]:
     return verdicts
 
 
+def _complete_select_parser(batch: list[EvidenceGroup]) -> Callable[[str], dict[int, GroupVerdict]]:
+    """``parse_select_evidence`` that also requires one verdict per submitted group.
+
+    Every submitted group needs exactly one verdict, no other group may appear,
+    and each kept id must be a row of its group. An incomplete response raises
+    ``ValueError``, so the call's normal repair runs. The record names
+    ``parse_select_evidence``: this check only rejects, and an accepted payload
+    is exactly that parser's.
+    """
+    rows = {group.group_id: {member.row_id for member in group.members} for group in batch}
+
+    @functools.wraps(parse_select_evidence)
+    def parser(raw_response: str) -> dict[int, GroupVerdict]:
+        verdicts = parse_select_evidence(raw_response)
+        missing = sorted(set(rows) - set(verdicts))
+        unknown = sorted(set(verdicts) - set(rows))
+        if missing or unknown:
+            raise ValueError(f"shared-evidence response must give exactly one verdict for each submitted "
+                             f"group_id: missing {missing}, not submitted {unknown}")
+        for group_id, verdict in verdicts.items():
+            outside = [row_id for row_id in verdict.keep if row_id not in rows[group_id]]
+            if outside:
+                raise ValueError(f"group {group_id} keeps row_ids {outside} that are not candidates of that group")
+        return verdicts
+
+    return parser
+
+
 def _group_input(group: EvidenceGroup) -> dict:
     return {
         "group_id": group.group_id,
@@ -213,9 +242,9 @@ def judge_groups(
     context: RecordingContext | None = None,
     use_llm: bool = True,
 ) -> dict[int, GroupVerdict]:
-    """One batched call per BATCH_MAX_GROUPS groups. Any failure, or a missing
-    verdict, degrades THAT batch/group to a failed verdict (all rows kept,
-    review) - never a crash."""
+    """One batched call per BATCH_MAX_GROUPS groups. A response without exactly
+    one valid verdict per group is repaired; any failure that remains degrades
+    THAT batch to failed verdicts (all rows kept, review) - never a crash."""
     if not groups:
         return {}
     if not use_llm:
@@ -238,7 +267,7 @@ def judge_groups(
                 model=model,
                 effort=effort,
                 runner=runner,
-                parser=parse_select_evidence, context=call_context,
+                parser=_complete_select_parser(batch), context=call_context,
             )
             payload: dict[int, GroupVerdict] = result.payload
             attempt = model_attempt(result.record_paths)
@@ -549,7 +578,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", required=True, type=Path, help="an output.csv to gate")
     parser.add_argument("--out-dir", required=True, type=Path, help="directory for the gated output + audit")
     parser.add_argument("--engine", choices=("claude", "codex"), default=DEFAULT_ENGINE)
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"model (default {DEFAULT_MODEL})")
+    parser.add_argument("--model", default=None,
+                        help=f"model (default {DEFAULT_MODEL} for codex; required for claude)")
     parser.add_argument("--effort", default=DEFAULT_EFFORT, help=f"reasoning effort (default {DEFAULT_EFFORT})")
     parser.add_argument("--no-llm", action="store_true", help="group only; every group fails closed (all kept, review)")
     parser.add_argument("--dry-run", action="store_true", help="report the groups that would be judged and stop")
@@ -560,7 +590,13 @@ def main(argv: list[str] | None = None) -> int:
     from marketsrecon.assemble import CLIENT_FAILURE_COLUMNS, OUTPUT_COLUMNS
     from marketsrecon.csvio import read_csv
 
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.model is None:
+        if args.engine == "codex":
+            args.model = DEFAULT_MODEL
+        elif not (args.dry_run or args.no_llm):
+            parser.error(f"--model is required with --engine {args.engine}")
     columns, rows = read_csv(args.output)
     if args.dry_run:
         groups = build_groups(entries_from_rows(rows))

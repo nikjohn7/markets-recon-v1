@@ -36,6 +36,10 @@ PINNED_DIGEST_SONNET_ID = "claude-sonnet-5-5"
 PINNED_FIRMPAGE_SONNET_ID = "claude-sonnet-5-5"
 DIGEST_ENGINE, DIGEST_MODEL, DIGEST_EFFORT = "claude", PINNED_DIGEST_SONNET_ID, "medium"
 FIRMPAGE_ENGINE, FIRMPAGE_MODEL, FIRMPAGE_EFFORT = "claude", PINNED_FIRMPAGE_SONNET_ID, "high"
+# Digests and firm pages wait out up to three rate limits per call. Each rate
+# limit restarts the call from its initial prompt with a fresh repair budget.
+SUMMARY_RATE_LIMIT_RETRIES = 3
+SUMMARY_RATE_LIMIT_RESTARTS = True
 
 Runner = Callable[[list[str], str], object]
 
@@ -277,6 +281,7 @@ def digest_source(
         "digest", source_id=doc.source_id, chunk_id=None,
         input_files=input_files,
         upstream_lineage=(doc.document_version_id,),
+        document_read=source.native_doc,
     )
     result = llm.call_parsed(
         DIGEST_PROMPT,
@@ -286,7 +291,8 @@ def digest_source(
         effort=effort,
         runner=runner,
         template_vars={"memory": source.memory_path.read_text(encoding="utf-8")},
-        parser=parse_digest, context=context,
+        parser=parse_digest, context=context, rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
+        rate_limit_restarts=SUMMARY_RATE_LIMIT_RESTARTS,
     )
     stances = [
         {"asset_class": call["sub_asset_leaf"], "stance": rc.VIEW_WORDS[call["view"]].lower(),
@@ -381,6 +387,8 @@ def write_firm_page(
         effort=effort,
         runner=runner,
         parser=parse_firm_page, repair_format="Markdown", context=context,
+        rate_limit_retries=SUMMARY_RATE_LIMIT_RETRIES,
+        rate_limit_restarts=SUMMARY_RATE_LIMIT_RESTARTS,
     )
     return result.payload
 
@@ -603,6 +611,150 @@ def bind_pages(
     document.save(str(out_path))
     _write_provenance(out_path.parent, "bind", pages, None, captured)
     return out_path
+
+
+def _unconverted_markdown(text: str) -> bool:
+    """Whether a plain paragraph still holds a heading or bullet the formatter converts."""
+    return bool(_SUBHEADING.fullmatch(text) or _SUB_BULLET.fullmatch(text))
+
+
+def _formatted_plain_texts(markdown: str) -> list[str]:
+    """The plain paragraphs that Markdown formatting deliberately keeps for a page.
+
+    A heading or bullet written inside a code span keeps its marks once the
+    span is removed, because the formatter matches headings before it removes
+    code spans and only reformats a bullet that was outside one.
+    """
+    kept = []
+    for raw_line in markdown.splitlines():
+        line = raw_line.rstrip()
+        if (not line.strip() or line.startswith(("# ", "## ", "- ", "* "))
+                or re.match(r"^\d+\.\s+", line)):
+            continue
+        text = _strip_inline(line)
+        if _SUBHEADING.fullmatch(text):
+            continue
+        text = _CODE_SPAN.sub(r"\2", text)
+        if not _SUB_BULLET.fullmatch(text):
+            kept.append(text)
+    return kept
+
+
+def _page_heading(markdown: str, *, format_markdown: bool) -> str | None:
+    """The firm heading the binder renders from a page's opening ``# `` line."""
+    first = markdown.splitlines()[0].rstrip() if markdown else ""
+    if not first.startswith("# "):
+        return None
+    heading = _strip_inline(first[2:])
+    return _CODE_SPAN.sub(r"\2", heading) if format_markdown else heading
+
+
+def _page_source_links(markdown: str) -> list[tuple[str, str]]:
+    """The (text, URL) hyperlinks the binder renders from a page's Sources bullets."""
+    links, in_sources = [], False
+    for raw_line in markdown.splitlines():
+        line = raw_line.rstrip()
+        if line.startswith("# "):
+            in_sources = False
+        elif line.startswith("## "):
+            in_sources = _strip_inline(line[3:]).lower().startswith("sources")
+        elif in_sources and line.startswith(("- ", "* ")):
+            link = _MD_LINK.search(line[2:].strip())
+            if link:
+                links.append((link.group(1).strip(), link.group(2).strip()))
+    return links
+
+
+def verify_binder_document(
+    binder: Path, pages_dir: Path, *, title: str | None, format_markdown: bool,
+    expected_pages: int | None = None,
+) -> None:
+    """Check a bound Word binder's structure against the firm pages it binds.
+
+    The binder must hold the requested title (and no title when none was
+    requested), one firm heading per page in page order, exactly one page break
+    after the title and between consecutive firms, the Sources hyperlinks of
+    every page in order with http(s) targets, and, when Markdown formatting is
+    on, no plain paragraph holding a heading (three to six marks) or bullet that
+    the formatter should have converted. Other characters such as backticks,
+    underscores or asterisks are page text the formatter keeps. ``expected_pages`` is the number of firm
+    pages the caller expects. Raises ``SummarizeError`` naming each failed check.
+    """
+    from urllib.parse import urlsplit
+
+    from docx import Document
+    from docx.oxml.ns import qn
+
+    pages = [page.read_text(encoding="utf-8") for page in sorted(Path(pages_dir).glob("*.md"))]
+    document = Document(str(binder))
+    body = document.element.body
+    paragraphs = document.paragraphs
+    problems = []
+
+    if expected_pages is not None and len(pages) != expected_pages:
+        problems.append(f"{len(pages)} firm pages bound, {expected_pages} expected")
+    titles = [paragraph.text for paragraph in paragraphs if paragraph.style.name == "Title"]
+    if titles != ([title] if title else []):
+        problems.append(f"title {titles!r} differs from the requested title {title!r}")
+
+    expected_headings = [_page_heading(page, format_markdown=format_markdown) for page in pages]
+    if None in expected_headings:
+        problems.append("a firm page does not open with an `# ` firm heading")
+    headings = [paragraph.text for paragraph in paragraphs if paragraph.style.name == "Heading 1"]
+    if headings != expected_headings:
+        problems.append(f"firm headings {headings!r} differ from the pages' headings in page order")
+
+    # Walk the body: a title's break precedes the first firm heading, and each
+    # later firm heading follows exactly one break; no break follows the last.
+    page_break = qn("w:type")
+    breaks_before, since_heading, seen_heading = [], 0, False
+    for paragraph in paragraphs:
+        if paragraph.style.name == "Heading 1":
+            breaks_before.append(since_heading)
+            since_heading, seen_heading = 0, True
+        since_heading += sum(br.get(page_break) == "page" for br in paragraph._p.iter(qn("w:br")))
+    all_breaks = sum(br.get(page_break) == "page" for br in body.iter(qn("w:br")))
+    expected_breaks = [1 if title else 0] + [1] * (len(headings) - 1) if headings else []
+    if (breaks_before != expected_breaks or (seen_heading and since_heading)
+            or all_breaks != (1 if title else 0) + max(len(headings) - 1, 0)):
+        problems.append("page breaks do not separate the title and each firm exactly once")
+
+    hyperlinks, bad_targets = [], []
+    for link in body.iter(qn("w:hyperlink")):
+        relation = document.part.rels.get(link.get(qn("r:id")))
+        text = "".join(node.text or "" for node in link.iter(qn("w:t")))
+        target = relation.target_ref if relation is not None else ""
+        hyperlinks.append((text, target))
+        parts = urlsplit(target)
+        if relation is None or not relation.is_external or parts.scheme not in {"http", "https"} or not parts.netloc:
+            bad_targets.append(target)
+    if bad_targets:
+        problems.append(f"source hyperlinks are not http(s) links: {bad_targets[:5]!r}")
+    page_links = [link for page in pages for link in _page_source_links(page)]
+    if empty := [text for text, target in page_links if not target]:
+        # The prompt lists a source with no URL as plain text, not as ``[Title]()``.
+        problems.append(f"Sources links with no destination: {empty[:5]!r}")
+    elif hyperlinks != page_links:
+        problems.append("source hyperlinks differ from the pages' Sources links")
+
+    if format_markdown:
+        # A paragraph may keep Markdown marks only where its own firm page wrote
+        # them inside a code span; the firm headings split the body into pages.
+        kept_by_page = [set(_formatted_plain_texts(page)) for page in pages]
+        leftovers, page_index = [], -1
+        for paragraph in paragraphs:
+            if paragraph.style.name == "Heading 1":
+                page_index += 1
+                continue
+            kept = kept_by_page[page_index] if 0 <= page_index < len(kept_by_page) else set()
+            if (paragraph.style.name == "Normal" and _unconverted_markdown(paragraph.text)
+                    and paragraph.text not in kept):
+                leftovers.append(paragraph.text[:120])
+        if leftovers:
+            problems.append(f"Markdown markers remain in {len(leftovers)} paragraphs, first {leftovers[0]!r}")
+
+    if problems:
+        raise SummarizeError("binder failed verification: " + "; ".join(problems))
 
 
 # --------------------------------------------------------------------------- #

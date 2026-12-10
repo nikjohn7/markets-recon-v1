@@ -70,8 +70,9 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
     )
     plan.add_argument("--title", help="binder title; requires the binder stage")
     plan.add_argument(
-        "--format-markdown", action="store_true",
-        help="format nested bullets, subheadings, and code spans in the binder; requires the binder stage",
+        "--format-markdown", action=argparse.BooleanOptionalAction, default=None,
+        help="format nested bullets, subheadings, and code spans in the binder "
+        "(default: on with the binder stage); requesting it requires the binder stage",
     )
     summary_commands.add_parser("start", parents=[job, summary_id, approval], help="run an approved queued summary plan")
     summary_commands.add_parser("status", parents=[job, summary_id], help="inspect verified summary progress offline")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ from docx import Document
 from marketsrecon import results as rc, summarize
 from marketsrecon.recording import RecordingContext
 from marketsrecon.source_records import SourceRecords, source_records_json
-from marketsrecon.summarize import bind_pages, parse_firm_page
+from marketsrecon.summarize import SummarizeError, bind_pages, parse_firm_page, verify_binder_document
 from tests.results_support import SyntheticBuilder, synthetic_results
 
 
@@ -241,6 +242,85 @@ def test_firm_page_repair_requests_markdown(tmp_path):
     assert json.loads(inputs) == json.loads(repair_inputs)["original_inputs"]
 
 
+_ORACLE_HEADING = r"(#{3,6})[ \t]+(.+)"
+_ORACLE_BULLET = r"[-*+][ \t]+(.+)"
+_ORACLE_CODE = r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"
+
+# Synthetic firm pages that exercise every formatting rule and its edges.
+_TRICKY_PAGES = {
+    "alpha.md": "\n".join((
+        "# Alpha", "", "Framing with `inline code` and a lone ` backtick.", "",
+        "## Allocation", "### Credit", "- Top-level point with `code`", "  - Nested dash point",
+        "  * Nested star point", "  + Nested plus point", "+ Plus at the margin",
+        "#### Fourth `level` heading", "##### Fifth heading", "###### Sixth heading",
+        "  - Bullet right after a heading", "####### Seven marks stay plain", "  ## Two marks stay plain",
+        "###NoSpace stays plain", "### ", "  - Double ``tick `inner` span`` here",
+        "  - Unbalanced `` span", "  -NoSpace stays plain", "   ", "",
+        "## Sources", "- [Alpha note](https://example.test/alpha)", "- Untitled note", "",
+    )),
+    "beta.md": "\n".join((
+        "# Beta", "", "## Equities", "Prose line.", "  ### `Code` heading after indentation",
+        "  - `only code`", "  - ```triple``` span", "1. Numbered `step`", "", "## Sources",
+        "- [Beta note](https://example.test/beta)", "",
+    )),
+}
+
+
+def _oracle_format(document) -> None:
+    """The reviewed two-pass binder formatting, written independently of the engine."""
+    import re
+
+    for paragraph in document.paragraphs:
+        if paragraph.style.name == "Normal" and len(paragraph.runs) == 1:
+            match = re.fullmatch(_ORACLE_HEADING, paragraph.runs[0].text)
+            if match:
+                paragraph.style = document.styles[f"Heading {len(match.group(1))}"]
+                paragraph.runs[0].text = match.group(2)
+        for run in paragraph.runs:
+            run.text = re.sub(_ORACLE_CODE, lambda found: found.group(2), run.text)
+    for paragraph in document.paragraphs:
+        if paragraph.style.name == "Normal" and len(paragraph.runs) == 1:
+            match = re.fullmatch(_ORACLE_BULLET, paragraph.runs[0].text)
+            if match:
+                paragraph.style = document.styles["List Bullet 2"]
+                paragraph.runs[0].text = match.group(1)
+
+
+def _paragraphs(document) -> list[tuple[str, str, int]]:
+    return [(paragraph.style.name, paragraph.text, len(paragraph.runs)) for paragraph in document.paragraphs]
+
+
+@pytest.mark.parametrize("title", [None, "Synthetic binder"])
+def test_binder_formatting_matches_the_reviewed_two_pass_rendering(tmp_path, title):
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    for name, text in _TRICKY_PAGES.items():
+        (pages / name).write_text(text, encoding="utf-8")
+
+    plain = bind_pages(pages, tmp_path / "plain" / "binder.docx", title=title)
+    formatted = bind_pages(pages, tmp_path / "formatted" / "binder.docx", title=title, format_markdown=True)
+    oracle = Document(str(plain))
+    unformatted = _paragraphs(oracle)
+    _oracle_format(oracle)
+    expected = _paragraphs(oracle)
+
+    assert _paragraphs(Document(str(formatted))) == expected
+    assert expected != unformatted
+    styles = {style for style, _, _ in expected}
+    assert {"Heading 3", "Heading 4", "Heading 5", "Heading 6", "List Bullet 2"} <= styles
+    for kept in ("####### Seven marks stay plain", "## Two marks stay plain", "###NoSpace stays plain",
+                 "-NoSpace stays plain", "Framing with inline code and a lone ` backtick."):
+        assert ("Normal", kept, 1) in expected
+    assert ("Heading 4", "Fourth level heading", 1) in expected
+    assert ("Heading 3", "Code heading after indentation", 1) in expected
+    assert ("List Bullet 2", "Double tick `inner` span here", 1) in expected
+    assert ("List Bullet 2", "Unbalanced `` span", 1) in expected
+    assert ("List Bullet 2", "triple span", 1) in expected
+    assert ("List Bullet 2", "Bullet right after a heading", 1) in expected
+    assert ("List Bullet", "Top-level point with code", 1) in expected
+    assert ("List Number", "Numbered step", 1) in expected
+
+
 class BinderTests(unittest.TestCase):
     def _pages(self, tmp: Path) -> Path:
         pages = tmp / "pages"
@@ -295,6 +375,136 @@ class BinderTests(unittest.TestCase):
             a = bind_pages(pages, tmp / "a.docx")
             b = bind_pages(pages, tmp / "b.docx")
             self.assertEqual(self._document_xml(a), self._document_xml(b))
+
+
+_BINDER_PAGES = {
+    "alpha.md": "# Alpha\n\nFraming with `code`.\n\n## Allocation\n### Credit\n- Main point\n  - Nested **point**\n\n"
+                "## Sources\n- [Alpha note](https://example.test/alpha)\n- Untitled note\n",
+    "beta.md": "# Beta\n\n## Equities\n1. Numbered step\n\n## Sources\n- [Beta note](http://example.test/beta)\n",
+}
+
+
+def _bound(tmp_path, *, title="Synthetic binder", format_markdown=True, pages=None):
+    directory = tmp_path / "pages"
+    directory.mkdir(exist_ok=True)
+    for name, text in (pages or _BINDER_PAGES).items():
+        (directory / name).write_text(text, encoding="utf-8")
+    binder = bind_pages(directory, tmp_path / "out" / "binder.docx", title=title, format_markdown=format_markdown)
+    return binder, directory
+
+
+@pytest.mark.parametrize("title", [None, "Synthetic binder"])
+@pytest.mark.parametrize("format_markdown", [True, False])
+def test_a_bound_binder_passes_verification(tmp_path, title, format_markdown):
+    binder, pages = _bound(tmp_path, title=title, format_markdown=format_markdown)
+    verify_binder_document(binder, pages, title=title, format_markdown=format_markdown, expected_pages=2)
+
+
+def _add_page_break(binder):
+    document = Document(str(binder))
+    document.add_page_break()
+    document.save(str(binder))
+
+
+@pytest.mark.parametrize("change, problem", [
+    (lambda binder, pages: {"title": "Another title"}, "differs from the requested title"),
+    (lambda binder, pages: {"title": None}, "differs from the requested title"),
+    (lambda binder, pages: {"expected_pages": 3}, "2 firm pages bound, 3 expected"),
+    (lambda binder, pages: (pages / "beta.md").rename(pages / "0-beta.md") and {}, "firm headings"),
+    (lambda binder, pages: (pages / "beta.md").write_text("Beta\n## Sources\n", encoding="utf-8") and {},
+     "does not open with an `# ` firm heading"),
+    (lambda binder, pages: _add_page_break(binder) or {}, "page breaks"),
+])
+def test_a_binder_that_differs_from_its_pages_fails_verification(tmp_path, change, problem):
+    binder, pages = _bound(tmp_path)
+    options = {"title": "Synthetic binder", "format_markdown": True, "expected_pages": 2}
+    options.update(change(binder, pages))
+    with pytest.raises(SummarizeError, match=f"binder failed verification: .*{re.escape(problem)}"):
+        verify_binder_document(binder, pages, **options)
+
+
+def test_a_binder_with_a_non_web_source_link_fails_verification(tmp_path):
+    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note](ftp://example.test/beta)\n"}
+    binder, directory = _bound(tmp_path, pages=pages)
+    with pytest.raises(SummarizeError, match=re.escape("source hyperlinks are not http(s) links")):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+def test_a_binder_with_a_source_link_that_has_no_destination_fails_verification(tmp_path):
+    pages = {**_BINDER_PAGES, "beta.md": "# Beta\n\n## Sources\n- [Beta note]()\n"}
+    binder, directory = _bound(tmp_path, pages=pages)
+    with pytest.raises(SummarizeError, match=re.escape("Sources links with no destination: ['Beta note']")):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+_PLAIN_MARKDOWN_PAGE = (
+    "# Gamma\n\nGamma keeps `__init__` names, a lone ` mark, an unbalanced **mark and snake__case.\n\n"
+    "See [the appendix](https://example.test/appendix).\n\n`### Literal heading`\n\n## Equities\n"
+    "- Uses `__init__` style names and a lone ` tick.\n- Prefers snake__case and 3. numbered aside\n\n"
+    "## Sources\n- [Gamma note](https://example.test/gamma)\n"
+)
+
+
+@pytest.mark.parametrize("pages", [_TRICKY_PAGES, {"gamma.md": _PLAIN_MARKDOWN_PAGE}],
+                         ids=["tricky-pages", "plain-markdown-characters"])
+def test_a_formatted_binder_with_kept_markdown_characters_passes_verification(tmp_path, pages):
+    binder, directory = _bound(tmp_path, pages=pages)
+    if "gamma.md" in pages:
+        kept = [paragraph.text for paragraph in Document(str(binder)).paragraphs if paragraph.style.name == "Normal"]
+        assert "### Literal heading" in kept
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True,
+                           expected_pages=len(pages))
+
+
+def _replace_paragraph_text(binder, old, new):
+    document = Document(str(binder))
+    [paragraph] = [paragraph for paragraph in document.paragraphs if paragraph.text == old]
+    paragraph.runs[0].text = new
+    document.save(str(binder))
+
+
+def test_an_unformatted_binder_fails_verification_when_formatting_is_on(tmp_path):
+    binder, directory = _bound(tmp_path, format_markdown=False)
+    with pytest.raises(SummarizeError, match=r"Markdown markers remain in 2 paragraphs, first '### Credit'"):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+@pytest.mark.parametrize("leftover", ["#### Unconverted heading", "+ Unconverted bullet", "-\tTabbed bullet"])
+def test_a_plain_paragraph_left_as_a_heading_or_bullet_fails_verification(tmp_path, leftover):
+    binder, directory = _bound(tmp_path)
+    _replace_paragraph_text(binder, "Framing with code.", leftover)
+    with pytest.raises(SummarizeError, match=f"Markdown markers remain in 1 paragraphs, first {re.escape(repr(leftover))}"):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+def test_a_code_span_heading_on_one_page_does_not_excuse_another_page(tmp_path):
+    pages = {
+        "alpha.md": "# Alpha\n\n`### Credit heading`\n\n## Sources\n- [Alpha note](https://example.test/alpha)\n",
+        "beta.md": "# Beta\n\nBeta framing.\n\n## Sources\n- [Beta note](https://example.test/beta)\n",
+    }
+    binder, directory = _bound(tmp_path, pages=pages)
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+    _replace_paragraph_text(binder, "Beta framing.", "### Credit heading")
+    document = Document(str(binder))
+    beta = [paragraph.text for paragraph in document.paragraphs].index("Beta")
+    assert "### Credit heading" in [paragraph.text for paragraph in document.paragraphs[beta:]
+                                    if paragraph.style.name == "Normal"]
+    problem = "Markdown markers remain in 1 paragraphs, first '### Credit heading'"
+    with pytest.raises(SummarizeError, match=re.escape(problem)):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
+def test_markdown_leftovers_are_checked_only_when_formatting_is_on(tmp_path):
+    binder, directory = _bound(tmp_path, format_markdown=False)
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=False, expected_pages=2)
+
+
+def test_a_dropped_source_hyperlink_fails_verification(tmp_path):
+    binder, pages = _bound(tmp_path)
+    (pages / "beta.md").write_text(
+        _BINDER_PAGES["beta.md"] + "- [Extra note](https://example.test/extra)\n", encoding="utf-8")
+    with pytest.raises(SummarizeError, match="source hyperlinks differ"):
+        verify_binder_document(binder, pages, title="Synthetic binder", format_markdown=True)
 
 
 if __name__ == "__main__":
