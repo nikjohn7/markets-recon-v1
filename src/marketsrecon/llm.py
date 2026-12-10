@@ -267,10 +267,11 @@ def call_parsed(
         }
 
         complete_reservation = None
-        if context.reserve_attempt is not None:
-            complete_reservation = context.reserve_attempt(context, record)
+        settled = False  # set once persist() has run for this attempt, so it never runs twice
 
         def persist(status: str) -> None:
+            nonlocal settled
+            settled = True
             record["status"] = status
             record["ended_at"] = datetime.now(timezone.utc).isoformat()
             record["duration_seconds"] = time.monotonic() - started
@@ -279,93 +280,104 @@ def call_parsed(
             if complete_reservation is not None:
                 complete_reservation(path, record)
 
-        outbound = None
         try:
-            if runner is None:
-                # Keep the canonical recorded request available to replay, and
-                # record the live transport separately. Piped stdin also avoids
-                # per-argument length limits for whole-document requests.
-                outbound = _transport_command(command)
-                record["transport_command"] = outbound
-                record["prompt_transport"] = "stdin"
-                completed = _default_runner(command, prompt)
-            elif callable(getattr(type(runner), "run_recorded", None)):
-                # Control harnesses can opt in to the declared attempt inputs.
-                completed = runner.run_recorded(command, prompt, dict(input_file_hashes))
-            else:
-                completed = runner(command, prompt)
-        except BaseException as exc:
-            interrupted = not isinstance(exc, Exception)
-            if interrupted and complete_reservation is None:
+            if context.reserve_attempt is not None:
+                complete_reservation = context.reserve_attempt(context, record)
+            outbound = None
+            try:
+                if runner is None:
+                    # Keep the canonical recorded request available to replay, and
+                    # record the live transport separately. Piped stdin also avoids
+                    # per-argument length limits for whole-document requests.
+                    outbound = _transport_command(command)
+                    record["transport_command"] = outbound
+                    record["prompt_transport"] = "stdin"
+                    completed = _default_runner(command, prompt)
+                elif callable(getattr(type(runner), "run_recorded", None)):
+                    # Control harnesses can opt in to the declared attempt inputs.
+                    completed = runner.run_recorded(command, prompt, dict(input_file_hashes))
+                else:
+                    completed = runner(command, prompt)
+            except BaseException as exc:
+                interrupted = not isinstance(exc, Exception)
+                if interrupted and complete_reservation is None:
+                    raise
+                record["raw_stdout"] = _text(getattr(exc, "stdout", None) or getattr(exc, "output", None))
+                record["raw_stderr"] = _text(getattr(exc, "stderr", None))
+                record["exception"] = {"type": type(exc).__name__, "message": str(exc)}
+                record["exit_code"] = getattr(exc, "returncode", None)
+                try:
+                    text, usage, cost, _ = _provider_output(engine, record["raw_stdout"])
+                    record["response_text"] = text
+                    record["raw_provider_usage"] = _safe_provider_usage(usage)
+                    record["usage"] = _reported_tokens(usage)
+                    record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
+                    record["provider_reported_cost_usd"] = cost
+                except (ValueError, TypeError, AttributeError):
+                    pass  # Preserve partial streams even when their event is incomplete.
+                if interrupted:
+                    persist("interrupted")
+                else:
+                    persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
+                _attach_record_paths(exc, record_paths)
                 raise
-            record["raw_stdout"] = _text(getattr(exc, "stdout", None) or getattr(exc, "output", None))
-            record["raw_stderr"] = _text(getattr(exc, "stderr", None))
-            record["exception"] = {"type": type(exc).__name__, "message": str(exc)}
-            record["exit_code"] = getattr(exc, "returncode", None)
+            record["raw_stdout"] = completed.stdout or ""
+            record["raw_stderr"] = completed.stderr or ""
+            record["exit_code"] = completed.returncode
             try:
-                text, usage, cost, _ = _provider_output(engine, record["raw_stdout"])
-                record["response_text"] = text
-                record["raw_provider_usage"] = _safe_provider_usage(usage)
-                record["usage"] = _reported_tokens(usage)
-                record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
-                record["provider_reported_cost_usd"] = cost
+                raw_response, usage, provider_cost, provider_error = _provider_output(
+                    engine, completed.stdout or "", require_claude_result=outbound is not None and completed.args == outbound,
+                )
             except (ValueError, TypeError, AttributeError):
-                pass  # Preserve partial streams even when their event is incomplete.
-            if interrupted:
-                persist("interrupted")
+                # Malformed event output still becomes a parse failure and is repairable.
+                raw_response, usage, provider_cost, provider_error = completed.stdout or "", None, None, None
+            record["response_text"] = raw_response
+            record["raw_provider_usage"] = _safe_provider_usage(usage)
+            record["usage"] = _reported_tokens(usage)
+            record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
+            record["provider_reported_cost_usd"] = provider_cost
+            if completed.returncode != 0 or provider_error:
+                persist("engine_error")
+                exc = RuntimeError(provider_error or (completed.stderr or "").strip() or f"{engine} exited with non-zero status")
+                _attach_record_paths(exc, record_paths)
+                raise exc
+            try:
+                try:
+                    raw_json = json.loads(extract_json(raw_response))
+                    json.dumps(raw_json, allow_nan=False)
+                    record["raw_response_json"] = raw_json
+                except (json.JSONDecodeError, TypeError, ValueError):
+                    pass  # A prose parser (firm pages) legitimately accepts non-JSON.
+                payload = parser(raw_response)
+            except (json.JSONDecodeError, SchemaError, TypeError, ValueError) as exc:
+                last_error = str(exc)
+                record["parse_error"] = {"type": type(exc).__name__, "message": last_error}
+                persist("parse_error")
+                prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
+            except Exception as exc:
+                record["parse_error"] = {"type": type(exc).__name__, "message": str(exc)}
+                persist("parser_error")
+                _attach_record_paths(exc, record_paths)
+                raise
             else:
-                persist("timeout" if isinstance(exc, subprocess.TimeoutExpired) else "runner_error")
-            _attach_record_paths(exc, record_paths)
+                try:
+                    record["parsed_payload"] = jsonable(payload)
+                    json.dumps(record["parsed_payload"], allow_nan=False)
+                except (TypeError, ValueError) as exc:
+                    record["parsed_payload"] = None
+                    record["recording_error"] = {"type": type(exc).__name__, "message": str(exc)}
+                    persist("recording_error")
+                    raise RecordingError(f"could not record parser payload: {exc}") from exc
+                persist("success")
+                return ParsedCallResult(payload, raw_response, engine, attempt, tuple(record_paths))
+        except BaseException as exc:
+            # An interrupt after the provider call (or between taking the
+            # reservation and the call) still owes the reservation its record.
+            if isinstance(exc, Exception) or complete_reservation is None or settled:
+                raise
+            record["exception"] = record["exception"] or {"type": type(exc).__name__, "message": str(exc)}
+            persist("interrupted")
             raise
-        record["raw_stdout"] = completed.stdout or ""
-        record["raw_stderr"] = completed.stderr or ""
-        record["exit_code"] = completed.returncode
-        try:
-            raw_response, usage, provider_cost, provider_error = _provider_output(
-                engine, completed.stdout or "", require_claude_result=outbound is not None and completed.args == outbound,
-            )
-        except (ValueError, TypeError, AttributeError):
-            # Malformed event output still becomes a parse failure and is repairable.
-            raw_response, usage, provider_cost, provider_error = completed.stdout or "", None, None, None
-        record["response_text"] = raw_response
-        record["raw_provider_usage"] = _safe_provider_usage(usage)
-        record["usage"] = _reported_tokens(usage)
-        record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
-        record["provider_reported_cost_usd"] = provider_cost
-        if completed.returncode != 0 or provider_error:
-            persist("engine_error")
-            exc = RuntimeError(provider_error or (completed.stderr or "").strip() or f"{engine} exited with non-zero status")
-            _attach_record_paths(exc, record_paths)
-            raise exc
-        try:
-            try:
-                raw_json = json.loads(extract_json(raw_response))
-                json.dumps(raw_json, allow_nan=False)
-                record["raw_response_json"] = raw_json
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass  # A prose parser (firm pages) legitimately accepts non-JSON.
-            payload = parser(raw_response)
-        except (json.JSONDecodeError, SchemaError, TypeError, ValueError) as exc:
-            last_error = str(exc)
-            record["parse_error"] = {"type": type(exc).__name__, "message": last_error}
-            persist("parse_error")
-            prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
-        except Exception as exc:
-            record["parse_error"] = {"type": type(exc).__name__, "message": str(exc)}
-            persist("parser_error")
-            _attach_record_paths(exc, record_paths)
-            raise
-        else:
-            try:
-                record["parsed_payload"] = jsonable(payload)
-                json.dumps(record["parsed_payload"], allow_nan=False)
-            except (TypeError, ValueError) as exc:
-                record["parsed_payload"] = None
-                record["recording_error"] = {"type": type(exc).__name__, "message": str(exc)}
-                persist("recording_error")
-                raise RecordingError(f"could not record parser payload: {exc}") from exc
-            persist("success")
-            return ParsedCallResult(payload, raw_response, engine, attempt, tuple(record_paths))
 
     exc = LLMParseError(f"invalid LLM {repair_format} after repair attempts: {last_error}")
     _attach_record_paths(exc, record_paths)

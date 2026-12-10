@@ -189,7 +189,7 @@ Ran the acceptance commands from the repository root on 2026-12-10.
 
 | Command | Outcome |
 | --- | --- |
-| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,209 passed and 661 subtests passed, with zero failures or skips. |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,210 passed and 661 subtests passed, with zero failures or skips. |
 | `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 55 provenance inputs, and the absence of deferred modules. |
 
 The 105-source synthetic run sealed 102 processing units, accounted for 104
@@ -220,8 +220,14 @@ attempt directory, leaving the source snapshot namespace available for all
 valid source IDs. Reconciliation restores whole-batch failure order and
 orders interleaved companion decisions by their eligible calls and stage.
 
+Pull request review added one fix. An interrupt that arrives after a model
+call is reserved, including while the provider output is parsed, now records
+the attempt as interrupted with its captured output and completes the
+reservation once.
+
 The private engine parity check described in the product plan ran against
-this change on 2026-12-10: 24 passed, 0 failed.
+this change on 2026-12-10 as `python -m pytest -q` over the private parity
+suite, with this package's `src` on `PYTHONPATH`: 24 passed, 0 failed.
 
 Synthetic parity covers equivalent per-decision model responses and the tested
 input failures. The standalone engine can send shared-evidence judgments for

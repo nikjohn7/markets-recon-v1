@@ -51,7 +51,7 @@ def _read_notes(notes: FrozenFile) -> str:
             raise ValueError
         text = data.decode("utf-8")
     except (OSError, ValueError) as exc:
-        raise BatchError("Cannot verify frozen group notes as UTF-8") from exc
+        raise BatchError("Cannot verify frozen group notes") from exc
     if not text.strip():
         raise BatchError("Group notes are empty")
     return text

@@ -265,6 +265,38 @@ class StepParserTest(unittest.TestCase):
         self.assertEqual((0, "specific beats general"), result.payload)
         self.assertIn('model_reasoning_effort="medium"', commands[0])
 
+    def test_interrupt_after_provider_returns_completes_the_reservation_once(self) -> None:
+        reserved: list[dict] = []
+        completed: list[tuple[Path, dict]] = []
+
+        def reserve(context: RecordingContext, record: dict):
+            reserved.append(dict(record))
+            return lambda path, saved: completed.append((path, dict(saved)))
+
+        def runner(command: list[str], prompt: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(command, 0, stdout="provider output", stderr="")
+
+        def interrupted_parser(text: str):
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            prompt_path = root / "prompt.md"
+            prompt_path.write_text("Arbitrate.", encoding="utf-8")
+            context = RecordingContext("test", root / "records", "test", reserve_attempt=reserve)
+            with self.assertRaises(KeyboardInterrupt):
+                call_parsed(prompt_path, {}, engine="codex", runner=runner, context=context,
+                            parser=interrupted_parser)
+            saved = sorted((root / "records").glob("attempt-*.json"))
+            self.assertEqual(1, len(saved))
+            self.assertEqual(1, len(reserved))
+            self.assertEqual(1, len(completed))
+            path, record = completed[0]
+            self.assertEqual(saved[0], path)
+            self.assertEqual("interrupted", record["status"])
+            self.assertEqual("provider output", record["raw_stdout"])
+            self.assertEqual("KeyboardInterrupt", record["exception"]["type"])
+
 
 def _valid_response() -> str:
     return """
