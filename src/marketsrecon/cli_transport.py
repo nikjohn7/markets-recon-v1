@@ -102,7 +102,9 @@ REPAIR_RESPONSE_BYTES = 300_000
 REPAIR_ERROR_BYTES = 4_000
 ARGV_HEADROOM_BYTES = 16_384
 
-RATE_LIMIT_PATTERN = re.compile(r"\b429\b|rate[_ -]limit|usage[_ -]limit|too many requests|hit your limit", re.IGNORECASE)
+RATE_LIMIT_PATTERN = re.compile(r"rate[_ -]limit|usage[_ -]limit|too many requests|hit your limit", re.IGNORECASE)
+STATUS_429_PATTERN = re.compile(r"\b429\b")
+STATUS_FIELDS = ("status", "status_code", "api_error_status")
 RETRY_AFTER_PATTERN = re.compile(r"retry[-_ ]after[\s\"':=]+(\d+)", re.IGNORECASE)
 DEFAULT_RATE_LIMIT_DELAY = 60
 
@@ -166,41 +168,45 @@ def _is_429(value: Any) -> bool:
 def _error_texts(event: dict[str, Any]) -> tuple[list[str], bool]:
     """Provider error strings in one error event, and whether a status field is 429."""
     texts = []
-    if event.get("is_error") is True and isinstance(event.get("result"), str):
+    if isinstance(event.get("result"), str):
         texts.append(event["result"])
     if isinstance(event.get("message"), str):
         texts.append(event["message"])
     error = event.get("error")
     if isinstance(error, str):
         texts.append(error)
-    statuses = [event.get("status"), event.get("status_code")]
+    statuses = [event.get(field) for field in STATUS_FIELDS]
     if isinstance(error, dict):
         if isinstance(error.get("message"), str):
             texts.append(error["message"])
-        statuses += [error.get("status"), error.get("status_code")]
+        statuses += [error.get(field) for field in STATUS_FIELDS]
     return texts, any(_is_429(status) for status in statuses)
 
 
 def rate_limit_delay(stdout: str | None, stderr: str | None) -> int | None:
     """Seconds to wait when diagnostics report a rate limit; never reads model prose.
 
-    Only stderr, the error strings of provider error events and their explicit
-    status fields are read, so a number such as a duration never matches.
+    The diagnostics are stderr and every stdout JSON line that is an error event.
+    Rate-limit wording counts anywhere in a serialized error event. A bare 429
+    counts only in stderr, an event's error strings or an explicit status field,
+    so a number such as a duration never matches.
     """
-    texts, limited, retry_sources = [stderr or ""], False, [stderr or ""]
+    events, numeric_texts, status_429 = [stderr or ""], [stderr or ""], False
     for line in (stdout or "").split("\n"):
         try:
             event = json.loads(line)
         except (TypeError, ValueError, RecursionError):
             continue
         if isinstance(event, dict) and (event.get("type") in {"error", "turn.failed"} or event.get("is_error") is True):
-            event_texts, status_429 = _error_texts(event)
-            texts += event_texts
-            limited |= status_429
-            retry_sources.append(json.dumps(event))
-    if not limited and not RATE_LIMIT_PATTERN.search("\n".join(texts)):
+            event_texts, event_429 = _error_texts(event)
+            numeric_texts += event_texts
+            status_429 |= event_429
+            events.append(json.dumps(event))
+    diagnostics = "\n".join(events)
+    if not (status_429 or RATE_LIMIT_PATTERN.search(diagnostics)
+            or STATUS_429_PATTERN.search("\n".join(numeric_texts))):
         return None
-    retry = RETRY_AFTER_PATTERN.search("\n".join(retry_sources))
+    retry = RETRY_AFTER_PATTERN.search(diagnostics)
     return max(1, int(retry[1])) if retry else DEFAULT_RATE_LIMIT_DELAY
 
 

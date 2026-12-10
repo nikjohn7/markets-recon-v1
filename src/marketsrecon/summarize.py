@@ -734,12 +734,18 @@ def verify_binder_document(
         problems.append("source hyperlinks differ from the pages' Sources links")
 
     if format_markdown:
-        kept = {text for page in pages for text in _formatted_plain_texts(page)}
-        leftovers = [
-            paragraph.text[:120] for paragraph in paragraphs
-            if paragraph.style.name == "Normal" and _unconverted_markdown(paragraph.text)
-            and paragraph.text not in kept
-        ]
+        # A paragraph may keep Markdown marks only where its own firm page wrote
+        # them inside a code span; the firm headings split the body into pages.
+        kept_by_page = [set(_formatted_plain_texts(page)) for page in pages]
+        leftovers, page_index = [], -1
+        for paragraph in paragraphs:
+            if paragraph.style.name == "Heading 1":
+                page_index += 1
+                continue
+            kept = kept_by_page[page_index] if 0 <= page_index < len(kept_by_page) else set()
+            if (paragraph.style.name == "Normal" and _unconverted_markdown(paragraph.text)
+                    and paragraph.text not in kept):
+                leftovers.append(paragraph.text[:120])
         if leftovers:
             problems.append(f"Markdown markers remain in {len(leftovers)} paragraphs, first {leftovers[0]!r}")
 

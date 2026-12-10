@@ -698,6 +698,12 @@ def test_no_rate_limit_retry_when_disabled(tmp_path):
     (_lines({"type": "error", "message": "Synthetic failure", "status": 429}), "", 60),
     (_lines({"type": "turn.failed", "error": {"message": "Synthetic failure", "status_code": 429,
                                                "retry_after": 12}}), "", 12),
+    # Rate-limit wording counts in any field of an error event, keys included.
+    (_lines({"type": "error", "error": {"type": "rate_limit_error"}}), "", 60),
+    (_lines({"type": "turn.failed", "code": "usage_limit_reached"}), "", 60),
+    (_lines({"type": "result", "is_error": True, "result": "Synthetic failure", "api_error_status": 429}), "", 60),
+    (_lines({"type": "result", "is_error": True, "result": "Synthetic failure", "duration_ms": 429}), "", None),
+    (_lines({"type": "item.completed", "item": {"type": "agent_message", "text": "rate limit 429"}}), "", None),
 ])
 def test_rate_limit_detection_reads_diagnostics_only(stdout, stderr, expected):
     assert cli_transport.rate_limit_delay(stdout, stderr) == expected

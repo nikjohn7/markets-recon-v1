@@ -470,6 +470,23 @@ def test_a_plain_paragraph_left_as_a_heading_or_bullet_fails_verification(tmp_pa
         verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
 
 
+def test_a_code_span_heading_on_one_page_does_not_excuse_another_page(tmp_path):
+    pages = {
+        "alpha.md": "# Alpha\n\n`### Credit heading`\n\n## Sources\n- [Alpha note](https://example.test/alpha)\n",
+        "beta.md": "# Beta\n\nBeta framing.\n\n## Sources\n- [Beta note](https://example.test/beta)\n",
+    }
+    binder, directory = _bound(tmp_path, pages=pages)
+    verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+    _replace_paragraph_text(binder, "Beta framing.", "### Credit heading")
+    document = Document(str(binder))
+    beta = [paragraph.text for paragraph in document.paragraphs].index("Beta")
+    assert "### Credit heading" in [paragraph.text for paragraph in document.paragraphs[beta:]
+                                    if paragraph.style.name == "Normal"]
+    problem = "Markdown markers remain in 1 paragraphs, first '### Credit heading'"
+    with pytest.raises(SummarizeError, match=re.escape(problem)):
+        verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=True, expected_pages=2)
+
+
 def test_markdown_leftovers_are_checked_only_when_formatting_is_on(tmp_path):
     binder, directory = _bound(tmp_path, format_markdown=False)
     verify_binder_document(binder, directory, title="Synthetic binder", format_markdown=False, expected_pages=2)
