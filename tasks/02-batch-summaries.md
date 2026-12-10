@@ -138,7 +138,7 @@ Ran the acceptance commands from the repository root on 2026-12-11.
 
 | Command | Outcome |
 | --- | --- |
-| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,344 passed and 661 subtests passed, with zero failures or skips. |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,348 passed and 661 subtests passed, with zero failures or skips. |
 | `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 61 provenance inputs, and the absence of deferred modules. |
 
 The synthetic acceptance batch has six sources over three firms: two
@@ -148,7 +148,9 @@ that fails explicitly. It completed through the batch service as partially
 failed with outputs ready. Summary plans then digested the five included
 sources and wrote three firm pages and the binder with injected fake runners.
 The runs made zero extraction, reconciliation, or export calls. The batch
-call ledger and every batch file outside the summary store stayed unchanged,
+call ledger and every batch artifact outside the summary store stayed
+unchanged (the snapshot excludes coordination lock files, which summary runs
+open to exclude batch processing),
 and every sealed unit and the batch publication still verified. Each digest,
 firm-page sidecar, and stage receipt records the validated results
 `content_sha256` frozen in the plan. Every included source keeps its own
@@ -186,7 +188,11 @@ isolation, engine contracts, tests, and the handoff rules. Their fixes:
   completes a plan creation stopped before its state was written, the busy
   refusal names what holds the batch, and the README wording matches.
 
-Both reviewers verified the fixes before integration.
+Both reviewers verified the fixes before integration. A later pull request
+review led to one more fix: when batch processing is refused, naming the
+running summary runs uses the summary store's checked paths. A linked or
+unreadable summary entry is skipped without opening or creating anything
+outside the job directory, so the refusal stays a busy refusal.
 
 ## Open decisions
 

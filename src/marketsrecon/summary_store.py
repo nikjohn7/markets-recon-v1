@@ -419,15 +419,30 @@ def verify_source_run(batch: VerifiedBatch, plan: SummaryPlan, source_id: str) -
 
 
 def _running_summaries(job_root: Path) -> list[str]:
+    """Name the summary runs that hold their writer lock.
+
+    This only reports: it skips unsafe or unreadable entries and never creates
+    or follows anything outside the job directory.
+    """
+    try:
+        names = sorted(entry.name for entry in (job_root / "summaries").iterdir())
+    except OSError:
+        return []
     running = []
-    for lock_path in sorted((job_root / "summaries").glob("*/.writer.lock")):
-        with lock_path.open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                running.append(lock_path.parent.name)
-            else:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+    for name in names:
+        try:
+            lock_path = SummaryStore(job_root, name).path(".writer.lock")
+            if not lock_path.is_file():
+                continue
+            with lock_path.open("r") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    running.append(name)
+                else:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+        except (BatchError, OSError):
+            continue
     return running
 
 

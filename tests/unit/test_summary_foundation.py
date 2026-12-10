@@ -1,5 +1,6 @@
 """Summary plans, summary records and batch/summary exclusion, with synthetic batches only."""
 
+import fcntl
 import hashlib
 import json
 from dataclasses import replace
@@ -14,7 +15,8 @@ from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.summary_dispatch import SummaryAuthorization, read_summary_authorization
 from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan, proposed_call_limit
 from marketsrecon.summary_store import (
-    SummaryStore, SummaryWriter, summary_run_guard, verify_batch_binding, verify_source_run,
+    SummaryStore, SummaryWriter, _running_summaries, batch_exclusive_guard, summary_run_guard,
+    verify_batch_binding, verify_source_run,
 )
 from tests.summary_support import SyntheticSource, complete_batch
 
@@ -359,3 +361,71 @@ def test_summary_start_requires_authorization_before_any_change(completed):
             batch.start_summary(completed.job_dir, "first", approval)
     assert {path.name: path.read_bytes() for path in summary.iterdir() if path.is_file()} == before
     assert batch.summary_status(completed.job_dir, "first").state.status == "queued"
+
+
+def _hold_batch_side(job_dir):
+    """Lock the summary runs lock exclusively so the batch-side guard refuses; return the open file."""
+    lock = (job_dir / ".summary-runs.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return lock
+
+
+def _refusal(completed):
+    with JobStore(completed.job_dir).writer() as writer:
+        with pytest.raises(JobBusy) as raised:
+            with batch_exclusive_guard(writer):
+                pass
+    return str(raised.value)
+
+
+def test_running_summaries_ignores_a_lock_linked_outside_the_job(completed, tmp_path):
+    outside = tmp_path / "outside-lock"
+    outside.write_text("keep")
+    summary_dir = completed.job_dir / "summaries" / "linked"
+    summary_dir.mkdir(parents=True)
+    (summary_dir / ".writer.lock").symlink_to(outside)
+    held = _hold_batch_side(completed.job_dir)
+    try:
+        assert _running_summaries(completed.job_dir) == []
+        assert "(unknown)" in _refusal(completed)
+    finally:
+        held.close()
+    assert outside.read_text() == "keep"
+
+
+def test_running_summaries_ignores_unsafe_entries_without_creating_files(completed, tmp_path):
+    summaries = completed.job_dir / "summaries"
+    (summaries / "dir-lock").mkdir(parents=True)
+    (summaries / "dir-lock" / ".writer.lock").symlink_to(tmp_path)
+    (summaries / "no-lock").mkdir()
+    (summaries / "Bad Name").mkdir()
+    (summaries / "Bad Name" / ".writer.lock").write_text("")
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "far").mkdir(parents=True)
+    (elsewhere / "far" / ".writer.lock").write_text("")
+    (summaries / "linked-dir").symlink_to(elsewhere / "far", target_is_directory=True)
+    held = _hold_batch_side(completed.job_dir)
+    try:
+        assert _running_summaries(completed.job_dir) == []
+        assert "(unknown)" in _refusal(completed)
+    finally:
+        held.close()
+    assert not (summaries / "no-lock" / ".writer.lock").exists()
+
+
+def test_running_summaries_handles_a_linked_or_missing_summaries_directory(completed, tmp_path):
+    assert _running_summaries(completed.job_dir) == []
+    real = tmp_path / "real-summaries"
+    (real / "first").mkdir(parents=True)
+    (real / "first" / ".writer.lock").write_text("")
+    (completed.job_dir / "summaries").symlink_to(real, target_is_directory=True)
+    with (real / "first" / ".writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert _running_summaries(completed.job_dir) == []
+
+
+def test_running_summaries_names_a_running_summary(completed):
+    plan = batch.plan_summary(completed.job_dir, "first")
+    with SummaryStore(completed.job_dir, plan.summary_id).writer(), summary_run_guard(completed.job_dir):
+        assert _running_summaries(completed.job_dir) == ["first"]
+        assert "(first)" in _refusal(completed)

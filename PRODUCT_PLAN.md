@@ -57,8 +57,8 @@ reviewed result and regenerate or withhold summaries after material changes.
    engine settings captured in the frozen plan.
 2. [Batch summaries and binder](tasks/02-batch-summaries.md). Add a
    separately authorized follow-on summary run that produces digests, firm
-   pages, and the binder from a completed batch's verified results without
-   repeating extraction.
+   pages, and the binder from the verified results of a batch that completed
+   or partially failed with its outputs ready, without repeating extraction.
 3. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.
