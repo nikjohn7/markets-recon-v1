@@ -55,9 +55,10 @@ reviewed result and regenerate or withhold summaries after material changes.
    interrupted runs and explicit source failures, through reconciliation and
    export. The same command can run an owner-authorized live batch using the
    engine settings captured in the frozen plan.
-2. [Batch summaries and binder](tasks/02-batch-summaries.md). Add the
-   selectable digest, firm-page, and binder stages to the batch service, tied
-   to the authoritative results version.
+2. [Batch summaries and binder](tasks/02-batch-summaries.md). Add a
+   separately authorized follow-on summary run that produces digests, firm
+   pages, and the binder from a completed batch's verified results without
+   repeating extraction.
 3. Connect the shared service to the app worker and an approved production
    model adapter. Prove progress, recovery, and evidence handling against an
    owner-approved control.
