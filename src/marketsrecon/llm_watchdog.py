@@ -8,6 +8,7 @@ import selectors
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from typing import Any
 
 
@@ -16,6 +17,16 @@ from typing import Any
 WATCHDOG_LIMITS = {"claude": (600, 180), "codex": (1_200, 300)}
 _INTERRUPT_GRACE_SECONDS = 3
 _PIPE_CHUNK = 32 * 1024
+# Called with (process group, running) when a CLI process group starts and
+# after it has stopped, so a batch coordinator can stop a group whose worker
+# was killed before the group could be stopped here.
+_group_observer: Callable[[int, bool], None] | None = None
+
+
+def observe_process_groups(observer: Callable[[int, bool], None] | None) -> None:
+    """Report every CLI process group this process starts and stops to `observer`."""
+    global _group_observer
+    _group_observer = observer
 
 
 class ModelCallTimeout(subprocess.TimeoutExpired, RuntimeError):
@@ -262,7 +273,10 @@ def run_cli(command: list[str], *, engine: str, cwd=None, env=None, launch=None,
                      stdin=subprocess.PIPE if stdin_prompt is not None else subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stdout, stderr = bytearray(), bytearray()
+    observer = _group_observer
     try:
+        if observer is not None:
+            observer(process.pid, True)
         if on_start is not None:
             on_start(process.pid)
         _exchange(process, payload, watchdog, stdout, stderr)
@@ -288,5 +302,7 @@ def run_cli(command: list[str], *, engine: str, cwd=None, env=None, launch=None,
         for pipe in (process.stdin, process.stdout, process.stderr):
             if pipe is not None:
                 pipe.close()
+        if observer is not None:
+            observer(process.pid, False)
     return subprocess.CompletedProcess(command, process.returncode, stdout.decode("utf-8", errors="replace"),
                                        stderr.decode("utf-8", errors="replace"))

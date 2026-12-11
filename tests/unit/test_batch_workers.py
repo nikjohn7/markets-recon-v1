@@ -7,14 +7,19 @@ enough calls are in flight at once.
 """
 
 import json
+import os
+import signal
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from marketsrecon import batch, results
+from marketsrecon import batch, batch_workers, llm_watchdog, results
 from marketsrecon.batch_dispatch import DispatchError, read_calls
 from marketsrecon.batch_store import JobStore
+from marketsrecon.recording import RecordingContext
 from tests.summary_support import (
     DEFAULT_SOURCES,
     RICH_SOURCES,
@@ -204,3 +209,61 @@ def test_parallel_digests_and_firm_pages_match_one_at_a_time(tmp_path):
     assert set(outputs[3]) == {"digests", "firm_pages"}
     assert len(outputs[3]["digests"]) == 3 and len(outputs[3]["firm_pages"]) == 2
     assert outputs[3] == outputs[1]
+
+
+def _stubborn_cli_call(*, runner, context, pid_file):
+    """Start a long-running fake model CLI, then ignore the coordinator's interrupt."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    command = [sys.executable, "-c", "import time; time.sleep(300)"]
+    llm_watchdog.run_cli(command, engine="codex", on_start=lambda pid: Path(pid_file).write_text(str(pid)))
+
+
+class _FakeWriter:
+    def __init__(self):
+        self.finished = []
+
+    def read_attempt(self, attempt_id):
+        return SimpleNamespace(status="running")
+
+    def finish_attempt(self, attempt_id, status, error=None):
+        self.finished.append((attempt_id, status))
+
+
+class _StubbornItem:
+    def __init__(self, tmp_path):
+        self.tmp_path = tmp_path
+        self.pid_file = tmp_path / "cli.pid"
+
+    def begin(self):
+        return SimpleNamespace(attempt_id="attempt-1")
+
+    def prepare(self, attempt):
+        context = RecordingContext(attempt.attempt_id, self.tmp_path, "worker")
+        call = batch_workers.EngineCall(_stubborn_cli_call, {"pid_file": str(self.pid_file)}, context)
+        return batch_workers.PreparedItem(call, lambda context, raw: None)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_stop_kills_the_model_cli_group_of_a_worker_killed_after_the_grace_period(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_workers, "_STOP_GRACE_SECONDS", 1.0)
+    writer = _FakeWriter()
+    coordinator = batch_workers._Coordinator(writer, None, 2)
+    item = _StubbornItem(tmp_path)
+    coordinator._launch(item)
+    assert coordinator.error is None
+    _wait(item.pid_file.exists, "the fake model CLI")
+    pid = int(item.pid_file.read_text())
+    try:
+        coordinator._stop()
+        _wait(lambda: not _alive(pid), "the orphaned model CLI to stop", timeout=10.0)
+        assert writer.finished == [("attempt-1", "interrupted")]
+    finally:
+        if _alive(pid):
+            os.killpg(pid, signal.SIGKILL)

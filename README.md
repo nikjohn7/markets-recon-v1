@@ -184,9 +184,11 @@ passing `ExtractionSettings` to `batch.plan`, and are frozen as given.
 - **Binder.** A summary plan that includes the binder formats its Markdown
   with nested bullets, subheadings, and inline code spans by default. Add
   `--no-format-markdown` to turn it off.
-- **Call limit.** The proposed limit budgets two full passes of every source
-  with repairs, plus a reconciliation allowance of two passes of near-leaf
-  requests with their repairs, one request for every four sources.
+- **Call limit.** The proposed limit allows 20 calls for each Markdown text
+  chunk the engine makes under the plan's text layout, plus 20 for each source
+  with a paired PDF, plus grouping calls and a reconciliation allowance of two
+  passes of near-leaf requests with their repairs, one request for every four
+  sources.
 
 The default model transport runs one CLI process per call:
 

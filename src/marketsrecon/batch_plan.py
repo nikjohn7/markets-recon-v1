@@ -26,6 +26,9 @@ DEFAULT_RECONCILE_EFFORT = "medium"
 # Near-leaf allowance: one request per four sources, two passes, each with up to two repairs.
 RECONCILE_REPAIR_ATTEMPTS = 2
 RECONCILE_SOURCES_PER_ALLOWANCE = 4
+# Proposed extraction calls for each text chunk and for each paired PDF, which
+# covers the analysis, checker, arbiter, visual, evidence and repair calls.
+CALLS_PER_CHUNK = 20
 
 
 class BatchError(RuntimeError):
@@ -397,18 +400,37 @@ def reconcile_call_allowance(manifest: FrozenManifest, settings: ExtractionSetti
     return 2 * (1 + RECONCILE_REPAIR_ATTEMPTS) * requests
 
 
+def source_chunk_count(source: FrozenSource, text_layout: str = ingest.DEFAULT_TEXT_LAYOUT) -> int:
+    """Count the Markdown text chunks the engine's chunker makes for `source` offline.
+
+    Text that cannot be read fails at ingest before any model call, so it
+    counts as one chunk here and the plan still freezes.
+    """
+    try:
+        markdown = source.local_file.path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return 1
+    text, blocks = ingest._markdown_snapshot(markdown)
+    # The chunker only records the snapshot path; nothing is written here.
+    return len(ingest._text_chunks(Path("snapshot.txt"), text, blocks, text_layout))
+
+
 def proposed_call_limit(
     manifest: FrozenManifest, grouping_calls: int, reconcile_calls: int = 0,
+    text_layout: str = ingest.DEFAULT_TEXT_LAYOUT,
 ) -> int:
-    """Budget for two full passes, including repair calls and headroom for judgments."""
+    """Propose CALLS_PER_CHUNK calls per Markdown text chunk under the frozen text
+    layout, plus CALLS_PER_CHUNK for each source with a paired PDF, plus the
+    grouping and reconciliation calls.
+
+    The paired PDF's flagged pages are chosen by an inventory scan at ingest, so
+    the plan allows one page chunk per paired PDF rather than scanning offline.
+    """
     per_source = 0
     for source in manifest.sources:
-        # Size-based estimates keep headroom proportional to longer documents.
-        # Optional visual and arbitration calls depend on model-returned candidates.
-        markdown_units = 1 + source.local_file.size // 1_000
-        pdf_units = 0 if source.pdf_file is None else 1 + source.pdf_file.size // 4_000
-        per_source += max(100, 24 * (markdown_units + pdf_units))
-    return grouping_calls + 2 * per_source + reconcile_calls
+        chunks = source_chunk_count(source, text_layout) + (source.pdf_file is not None)
+        per_source += CALLS_PER_CHUNK * chunks
+    return grouping_calls + per_source + reconcile_calls
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,7 +504,7 @@ def build_plan(
     reconcile_calls = reconcile_call_allowance(manifest, options)
     plan = BatchPlan(
         PLAN_VERSION, job_id, manifest, options, engine_hashes(), build_units(manifest, grouping), grouping,
-        tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls),
+        tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls, options.text_layout),
         "output-client",
     )
     plan.verify()

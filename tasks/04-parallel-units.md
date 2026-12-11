@@ -41,10 +41,23 @@ interpretation.
   in any worker, stops every worker. Each worker runs in its own process
   group, so the coordinator interrupts it once. The worker records its
   interrupted model call and exits within a grace period, after which it is
-  killed. Its attempt is marked interrupted. A worker whose coordinator exits
+  killed. Each worker reports the process group of every model CLI it
+  starts and stops, through the transport's process-group observer, in slots
+  the coordinator reads. When a worker exits, including when it is killed at
+  the end of the grace period, the coordinator kills every CLI process group
+  the worker still reports, so no call continues outside the job's call
+  accounting. Its attempt is marked interrupted. A worker whose coordinator exits
   interrupts its own model call, which stops the model CLI, and exits. Resume
   reuses sealed units and restarts interrupted ones in new attempts, as
   before.
+- The proposed call limit allows 20 calls for each Markdown text chunk that
+  the engine's chunker makes under the plan's frozen text layout, plus 20 for
+  each source with a paired PDF, plus grouping calls and the reconciliation
+  allowance. A size-based estimate proposed thousands of calls for single
+  documents that used a handful. The paired PDF's pages are chosen by an
+  inventory scan at ingest, so the plan allows one page chunk per paired PDF
+  and stays offline. Text that cannot be read counts as one chunk, because
+  ingest fails it before any model call.
 - Tests that inspect a fake runner's recorded calls, use threads, or patch
   modules pass `workers=1` or `--workers 1`, so they keep covering the
   one-at-a-time path. Worker processes need a picklable runner.
@@ -68,6 +81,13 @@ until a set number of calls are in flight at once.
    restarts the other three in new attempts.
 4. Three digests run at once, followed by firm pages. The digest and firm page
    outputs are byte-identical to a summary run with one worker.
+5. A worker starts a long-running fake model CLI and ignores the stop
+   interrupt. The coordinator kills the worker at the end of the grace period
+   and then kills the CLI's process group.
+
+`tests/unit/test_batch_foundation.py` checks that a source whose Markdown makes
+two whole-document chunks, with a paired PDF, proposes 20 x (2 + 1) calls
+plus its grouping and reconciliation calls.
 
 The documented summary commands run as written, so their test now uses the
 default of three workers. It checks the call ledger rather than the fake
@@ -79,15 +99,21 @@ Ran from the repository root on 2026-12-11.
 
 | Command | Outcome |
 | --- | --- |
-| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit/test_batch_workers.py` | 4 passed. |
-| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,548 passed and 661 subtests passed; 2 failed. |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,501 passed and 661 subtests passed; 8 failed and 43 errors, all from plans built over deliberately unreadable synthetic text. |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider` over the 18 batch, summary, transport, and worker test files | 334 passed after the fix below. |
 | `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 64 provenance inputs, and the absence of deferred modules. |
 
-The full suite ran once. Both failures were tests not yet updated for this
-change: one called the removed `item_calls`, and one read a fake runner's
-in-memory calls from documented commands that now use worker processes.
-After fixing those two tests, `tests/unit/test_summary_dispatch.py` and
-`tests/unit/test_summary_cli.py` passed (55 tests).
+The full suite ran once. Its failures came from the new chunk count, which
+raised a plan error for synthetic sources whose text is deliberately not
+UTF-8 so that ingest fails them. Such text now counts as one chunk. The
+re-run covered every test file that builds a batch or summary plan or runs
+workers, including `tests/unit/test_batch_workflow.py`,
+`tests/unit/test_summary_cli.py`, `tests/unit/test_summary_digests.py`,
+`tests/unit/test_summary_pages.py`, `tests/unit/test_batch_workers.py`, and
+`tests/unit/test_batch_foundation.py`.
+
+The new worker test fails when the coordinator does not kill the reported
+CLI process groups and passes with it.
 
 Independent review found no blocking defect and led to three fixes in the
 coordinator. A stop now kills workers still running at the end of the grace
@@ -95,8 +121,4 @@ period, which also ends a read left blocked by an interrupted message. A
 failed seal is recorded as that item's failure while other running items
 finish, matching one-worker runs, which leave the attempt for recovery. An
 interrupt between starting a worker and registering it now discards that
-worker. After these fixes, `tests/unit/test_batch_workers.py` and the
-documented summary commands test passed (5 tests).
-
-Known limit: a worker killed at the end of the grace period can leave its
-model CLI process running until that process writes to its closed output.
+worker.

@@ -19,7 +19,11 @@ seal, and then the first failure is raised. An interrupt in the coordinator
 or in any worker stops every worker: each is interrupted once, keeps
 recording its interrupted model call for a grace period, and is then killed.
 Its attempt is marked interrupted, so resume restarts it in a new attempt.
-A worker whose coordinator exits stops its model call and exits too.
+Each worker reports the process group of every model CLI it starts, so when
+a worker is killed or exits without stopping its CLI, the coordinator kills
+that CLI's whole process group and no call continues outside the job's call
+accounting. A worker whose coordinator exits stops its model call and exits
+too.
 """
 from __future__ import annotations
 
@@ -38,6 +42,7 @@ from multiprocessing.process import BaseProcess
 from pathlib import Path
 from typing import Any, Protocol
 
+from marketsrecon import llm_watchdog
 from marketsrecon.batch_dispatch import DispatchError
 from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import AttemptRecord, JobWriter
@@ -50,6 +55,8 @@ DEFAULT_WORKERS = 3
 # model transport needs a few seconds to stop its CLI process group.
 _STOP_GRACE_SECONDS = 30.0
 _PARENT_POLL_SECONDS = 0.5
+# Model CLI process groups one worker can report as running at once.
+_CLI_GROUP_SLOTS = 64
 
 
 def validate_workers(workers: object) -> int:
@@ -153,6 +160,7 @@ class _Worker:
     reserve: AttemptReservation
     process: BaseProcess
     connection: Connection
+    cli_groups: Any
     completions: dict[int, AttemptCompletion] = field(default_factory=dict)
 
 
@@ -189,11 +197,12 @@ class _Coordinator:
             self.error = exc
             return
         process = connection = None
+        cli_groups = self.processes.Array("i", _CLI_GROUP_SLOTS)
         try:
             prepared = item.prepare(attempt)
             connection, child = self.processes.Pipe()
             process = self.processes.Process(
-                target=_worker_main, args=(child, prepared.call, self.runner, os.getpid()), daemon=True,
+                target=_worker_main, args=(child, prepared.call, self.runner, os.getpid(), cli_groups), daemon=True,
                 name=f"marketsrecon-worker-{attempt.attempt_id}",
             )
             try:
@@ -204,15 +213,15 @@ class _Coordinator:
                 ) from exc
             finally:
                 child.close()
-            self.running[connection] = _Worker(item, attempt, prepared.reserve, process, connection)
+            self.running[connection] = _Worker(item, attempt, prepared.reserve, process, connection, cli_groups)
         except (KeyboardInterrupt, SystemExit):
             if connection is not None and connection in self.running:
                 raise  # Registered: stopping the coordinator stops this worker too.
-            _discard(process, connection)
+            _discard(process, connection, cli_groups)
             self.writer.finish_attempt(attempt.attempt_id, "interrupted")
             raise
         except Exception as exc:
-            _discard(process, connection)
+            _discard(process, connection, cli_groups)
             self.writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
             self.error = exc
 
@@ -319,13 +328,14 @@ def _signal(process: BaseProcess, number: int) -> None:
         pass
 
 
-def _discard(process: BaseProcess | None, connection: Connection | None) -> None:
+def _discard(process: BaseProcess | None, connection: Connection | None, cli_groups) -> None:
     """Close a connection and kill a worker that was never registered."""
     if connection is not None:
         connection.close()
     if process is not None and process.pid is not None:
         process.kill()
         process.join()
+    _kill_cli_groups(cli_groups)
 
 
 def _close(worker: _Worker) -> None:
@@ -334,6 +344,19 @@ def _close(worker: _Worker) -> None:
     if worker.process.exitcode is None:
         worker.process.kill()
         worker.process.join()
+    # A worker stops its own CLI process groups unless it was killed first.
+    _kill_cli_groups(worker.cli_groups)
+
+
+def _kill_cli_groups(cli_groups) -> None:
+    """Kill every CLI process group an exited worker still reports as running."""
+    # Read without the lock: a killed worker can have died holding it.
+    for group in list(cli_groups.get_obj()):
+        if group > 0:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def _worker_error(kind: str, message: str, batch_error: bool) -> Exception:
@@ -385,9 +408,28 @@ def _watch_coordinator(parent_pid: int) -> None:
     os._exit(1)
 
 
-def _worker_main(connection: Connection, call: EngineCall, runner: Runner | None, parent_pid: int) -> None:
+class _ReportedGroups:
+    """Record each running CLI process group in a slot the coordinator can read."""
+
+    def __init__(self, slots):
+        self.slots = slots
+
+    def __call__(self, group: int, running: bool) -> None:
+        before, after = (0, group) if running else (group, 0)
+        with self.slots.get_lock():
+            values = self.slots.get_obj()
+            for index, value in enumerate(values):
+                if value == before:
+                    values[index] = after
+                    return
+
+
+def _worker_main(
+    connection: Connection, call: EngineCall, runner: Runner | None, parent_pid: int, cli_groups,
+) -> None:
     # A terminal interrupt reaches only the coordinator, which interrupts each worker once.
     os.setpgrp()
+    llm_watchdog.observe_process_groups(_ReportedGroups(cli_groups))
     signal.signal(signal.SIGINT, signal.default_int_handler)
     threading.Thread(target=_watch_coordinator, args=(parent_pid,), daemon=True).start()
     try:
