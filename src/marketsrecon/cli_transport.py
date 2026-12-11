@@ -156,10 +156,27 @@ class TransportRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderOutput:
+    """A reply the transport already unwrapped: answer text, usage, cost and provider error.
+
+    ``usage`` holds token counts under the recorded names; ``raw_usage`` is
+    the provider's own usage object. Unknown values are ``None``.
+    """
+
+    text: str
+    usage: dict[str, Any] | None
+    raw_usage: Any = None
+    cost: float | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TransportResult:
     completed: subprocess.CompletedProcess[str]
     transport: dict[str, Any]
     error: str | None = None
+    # Set by transports whose stdout is not a CLI stream (the direct API transport).
+    output: ProviderOutput | None = None
 
 
 def _is_429(value: Any) -> bool:
@@ -227,7 +244,8 @@ def _document_bytes(path: Path) -> int:
         raise TransportStop(f"the document to read is unavailable: {type(exc).__name__}") from None
 
 
-def _route(request: TransportRequest) -> str:
+def request_route(request: TransportRequest) -> str:
+    """The delivery route a request needs: text, a page route, or a whole-document read."""
     if request.document_read is not None:
         return "document_read"
     visual = request.visual_pdf
@@ -260,12 +278,37 @@ def rewrite_path(prompt: str, original: Path, replacement: str) -> str:
     return pattern.sub(lambda match: forms[match.group(0)], prompt)
 
 
-def codex_image_prompt(prompt: str, pdf: Path, pages: tuple[int, ...]) -> str:
+def page_image_notice(pages: tuple[int, ...]) -> str:
+    """The notice that starts a prompt with attached page images and maps them to physical pages."""
     ordered = ", ".join(str(page) for page in pages)
     return ("The only PDF material available is the attached page images, in order. "
             f"Physical PDF page numbers are {ordered}. Each image is labelled at the top. "
-            "Use these physical page numbers as locators. Read the attachments directly.\n\n"
-            + rewrite_path(prompt, pdf, CODEX_PDF_REFERENCE))
+            "Use these physical page numbers as locators. Read the attachments directly.\n\n")
+
+
+def codex_image_prompt(prompt: str, pdf: Path, pages: tuple[int, ...]) -> str:
+    return page_image_notice(pages) + rewrite_path(prompt, pdf, CODEX_PDF_REFERENCE)
+
+
+def screen_request(request: TransportRequest, route: str) -> None:
+    """Request screens that do not depend on how the request is delivered.
+
+    A checker request with too many or reordered candidates and an oversized
+    repair payload must never be sent and stop the processing unit; an
+    oversized source ledger fails the call.
+    """
+    if request.stage == "checker" and isinstance(request.inputs.get("candidates"), list):
+        candidates = request.inputs["candidates"]
+        if (len(candidates) > CHECKER_CANDIDATES
+                or [row.get("index") if isinstance(row, dict) else None for row in candidates]
+                != list(range(len(candidates)))):
+            raise TransportStop(f"checker request exceeds {CHECKER_CANDIDATES} candidates or is out of order")
+    if request.repair is not None:
+        previous, error = request.repair
+        if _json_bytes(previous) > REPAIR_RESPONSE_BYTES or _json_bytes(error) > REPAIR_ERROR_BYTES:
+            raise TransportStop("repair request exceeds its payload limit")
+    if route != "document_read" and request.memory is not None and len(request.memory.encode("utf-8")) > LEDGER_BYTES:
+        raise CallRejected("source ledger exceeds the byte limit")
 
 
 def claude_command(binary: str, request: TransportRequest, read_path: str | None) -> list[str]:
@@ -456,7 +499,7 @@ class CliTransport:
 
     def check_request(self, request: TransportRequest) -> None:
         """Checks that need no files or process; run before a call is reserved."""
-        engine, route = request.engine, _route(request)
+        engine, route = request.engine, request_route(request)
         if engine not in ("claude", "codex"):
             raise TransportStop(f"no CLI transport for engine {engine!r}")
         if not request.model:
@@ -465,18 +508,7 @@ class CliTransport:
             raise TransportStop("whole-document reads use the Claude transport")
         if engine == "codex":
             self._check_codex_home()
-        if request.stage == "checker" and isinstance(request.inputs.get("candidates"), list):
-            candidates = request.inputs["candidates"]
-            if (len(candidates) > CHECKER_CANDIDATES
-                    or [row.get("index") if isinstance(row, dict) else None for row in candidates]
-                    != list(range(len(candidates)))):
-                raise TransportStop(f"checker request exceeds {CHECKER_CANDIDATES} candidates or is out of order")
-        if request.repair is not None:
-            previous, error = request.repair
-            if _json_bytes(previous) > REPAIR_RESPONSE_BYTES or _json_bytes(error) > REPAIR_ERROR_BYTES:
-                raise TransportStop("repair request exceeds its payload limit")
-        if route != "document_read" and request.memory is not None and len(request.memory.encode("utf-8")) > LEDGER_BYTES:
-            raise CallRejected("source ledger exceeds the byte limit")
+        screen_request(request, route)
         prompt_bytes = _stdin_bytes(request.prompt)
         pages = len(attached_pages(request.visual_pdf)) if route in ("scoped_pdf", "page_images") else 0
         if route == "page_images" and pages > IMAGE_MAX_PAGES:
@@ -532,11 +564,12 @@ class CliTransport:
 
     def run_request(self, request: TransportRequest) -> TransportResult:
         self.check_request(request)
-        route = _route(request)
+        route = request_route(request)
         # Resolve the folder so the prompt path, the read rule and the
         # placeholder agree where the temporary folder is a symlink.
         scratch = Path(tempfile.mkdtemp(prefix="marketsrecon-call-", dir=self.scratch_root)).resolve()
-        facts: dict[str, Any] = {"route": route, "prompt_transport": "stdin"}
+        facts: dict[str, Any] = {"mode": "subscription", "provider": f"{request.engine}-cli",
+                                 "route": route, "prompt_transport": "stdin"}
         try:
             os.chmod(scratch, 0o700)
             cwd, files = scratch / "cwd", scratch / "files"
@@ -671,16 +704,18 @@ class CliTransport:
             raise TransportStop(f"the {label} is missing") from None
         return recorded, page_render.file_sha256(copy)
 
-    def _recorded_pdf(self, original: Path, files: Path, expected: Mapping[str, str]) -> Path:
+    @staticmethod
+    def _recorded_pdf(original: Path, files: Path, expected: Mapping[str, str]) -> Path:
         """A private copy of the PDF, which must match the hash the call recorded for it."""
         copy = files / "source.pdf"
-        recorded, digest = self._copy_recorded(original, copy, expected, "PDF to attach")
+        recorded, digest = CliTransport._copy_recorded(original, copy, expected, "PDF to attach")
         if digest != recorded:
             raise TransportStop("the PDF changed after the call recorded its hash")
         return copy
 
-    def _private_copy(self, original: Path, copy: Path, expected: Mapping[str, str]) -> str:
-        recorded, digest = self._copy_recorded(original, copy, expected, "document to read")
+    @staticmethod
+    def _private_copy(original: Path, copy: Path, expected: Mapping[str, str]) -> str:
+        recorded, digest = CliTransport._copy_recorded(original, copy, expected, "document to read")
         if digest != recorded:
             raise TransportStop("the document changed after its hash was recorded")
         return digest

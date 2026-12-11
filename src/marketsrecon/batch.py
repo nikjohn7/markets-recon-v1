@@ -1,6 +1,7 @@
 """Operator and worker entry points for persisted batches."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from marketsrecon.batch_plan import (
     ExtractionSettings,
     FrozenFile,
     build_plan,
+    choose_model_access,
     freeze_manifest,
 )
 from marketsrecon.batch_publish import PublicationStatus, publish, verify_publications
@@ -28,6 +30,7 @@ from marketsrecon.batch_units import UNIT_STAGE, UnitCheckpoint, UnitItem, verif
 from marketsrecon.batch_summary import SummaryStatus, plan_summary, resume_summary, start_summary, summary_status
 from marketsrecon.batch_workers import DEFAULT_WORKERS, latest_workers, run_items, validate_workers
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import SUBSCRIPTION
 from marketsrecon.summary_dispatch import SummaryAuthorization
 from marketsrecon.summary_store import batch_exclusive_guard
 
@@ -64,9 +67,16 @@ class BatchStatus:
 def plan(
     source_csv: str | Path, job_dir: str | Path, *,
     settings: ExtractionSettings | None = None, outputs: tuple[str, ...] = DEFAULT_OUTPUTS,
-    notes_path: str | Path | None = None,
+    notes_path: str | Path | None = None, claude_access: str = SUBSCRIPTION, gpt_access: str = SUBSCRIPTION,
+    api_models: Mapping[str, str] | None = None,
 ) -> BatchPlan:
-    """Validate the inputs and persist an offline plan for the job."""
+    """Validate the inputs and persist an offline plan for the job.
+
+    ``claude_access`` and ``gpt_access`` choose subscription or API access for
+    each model family, and ``api_models`` maps plan stages to provider model
+    IDs in API mode. API mode needs its key in the environment now.
+    """
+    access = choose_model_access(claude_access, gpt_access, api_models)
     store = JobStore(job_dir)
     with store.writer() as writer:
         manifest = freeze_manifest(source_csv)
@@ -80,6 +90,7 @@ def plan(
         frozen = build_plan(
             state.job_id, manifest, settings=settings, outputs=outputs,
             grouping=grouping, grouping_calls=sum(item.scope == "grouping" for item in read_calls(writer)),
+            access=access,
         )
         return writer.freeze_plan(frozen)
 
@@ -181,6 +192,9 @@ def _process(
         if not restarting and state.status != "queued":
             raise BatchError("Job processing already started. Use resume to continue it.")
         _verify_plan(writer, frozen)
+        if not state.outputs_ready:
+            # API-mode keys must be set before dispatch, so a missing key makes no call and starts no attempt.
+            runner = frozen.model_runner(runner)
         attempts = writer.attempts()
         calls = read_calls(writer, recover_outcomes=False)
         verified = verify_units(writer, frozen, attempts, calls)

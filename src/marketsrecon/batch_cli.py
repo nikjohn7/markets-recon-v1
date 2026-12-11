@@ -7,10 +7,12 @@ import sys
 from pathlib import Path
 
 from marketsrecon import batch
-from marketsrecon.batch_plan import DEFAULT_OUTPUTS, BatchError
+from marketsrecon.batch_plan import API_MODEL_STAGES, DEFAULT_OUTPUTS, BatchError, access_in_use
 from marketsrecon.batch_workers import DEFAULT_WORKERS
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import ACCESS_MODES, SUBSCRIPTION
 from marketsrecon.recording import jsonable
+from marketsrecon.summary_plan import API_MODEL_STAGES as SUMMARY_API_MODEL_STAGES
 from marketsrecon.summary_plan import SUMMARY_STAGES
 
 
@@ -42,6 +44,35 @@ def _workers_option() -> argparse.ArgumentParser:
     return workers
 
 
+def _api_model(value: str) -> tuple[str, str]:
+    stage, separator, model_id = value.partition("=")
+    if not separator or not stage.strip() or not model_id.strip():
+        raise argparse.ArgumentTypeError("must be STAGE=MODEL_ID")
+    return stage.strip(), model_id.strip()
+
+
+def _access_options(stages: tuple[str, ...]) -> argparse.ArgumentParser:
+    access = argparse.ArgumentParser(add_help=False)
+    for family, label in (("claude", "Claude"), ("gpt", "GPT")):
+        access.add_argument(
+            f"--{family}-access", choices=ACCESS_MODES, default=SUBSCRIPTION,
+            help=f"how {label} steps reach their models: the subscription CLI or the provider API "
+            f"(default: {SUBSCRIPTION})",
+        )
+    access.add_argument(
+        "--api-model", type=_api_model, action="append", default=[], metavar="STAGE=MODEL_ID",
+        help=f"provider model ID for one API-mode stage; repeat per stage. Stages: {', '.join(stages)}",
+    )
+    return access
+
+
+def _access_choices(args: argparse.Namespace) -> dict:
+    models = dict(args.api_model)
+    if len(models) != len(args.api_model):
+        raise BatchError("Give each stage at most one --api-model")
+    return {"claude_access": args.claude_access, "gpt_access": args.gpt_access, "api_models": models}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m marketsrecon.batch_cli",
@@ -56,7 +87,10 @@ def build_parser() -> argparse.ArgumentParser:
     workers = _workers_option()
 
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("plan", parents=[job, sources], help="freeze and preview a batch offline")
+    plan = commands.add_parser(
+        "plan", parents=[job, sources, _access_options(tuple(API_MODEL_STAGES))],
+        help="freeze and preview a batch offline",
+    )
     plan.add_argument("--group-notes", type=Path, help="UTF-8 notes with a verified grouping receipt")
     plan.add_argument("--reconcile-only", action="store_true", help="publish results without spreadsheet exports")
     group = commands.add_parser("group", help="preview or resolve companion notes before planning")
@@ -85,7 +119,8 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
     )
     summary_commands = summary.add_subparsers(dest="summary_command", required=True)
     plan = summary_commands.add_parser(
-        "plan", parents=[job, summary_id], help="freeze and preview a summary plan offline",
+        "plan", parents=[job, summary_id, _access_options(tuple(SUMMARY_API_MODEL_STAGES))],
+        help="freeze and preview a summary plan offline",
     )
     plan.add_argument(
         "--through", choices=tuple(SUMMARY_THROUGH), default="binder",
@@ -110,9 +145,9 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
     if args.summary_command == "plan":
         plan = batch.plan_summary(
             args.job_dir, args.summary, stages=SUMMARY_THROUGH[args.through],
-            title=args.title, format_markdown=args.format_markdown,
+            title=args.title, format_markdown=args.format_markdown, **_access_choices(args),
         )
-        return {"summary_plan_sha256": plan.sha256, **jsonable(plan)}
+        return {"summary_plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
 
     if args.summary_command == "status":
         progress = batch.summary_status(args.job_dir, args.summary)
@@ -134,6 +169,7 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
         "call_limit": progress.call_limit,
         "calls_remaining": progress.calls_remaining,
         "workers": progress.workers,
+        "model_access": access_in_use(progress.plan.model_access),
     }
 
 
@@ -151,8 +187,9 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
 
     if args.command == "plan":
         outputs = ("reconcile",) if args.reconcile_only else DEFAULT_OUTPUTS
-        plan = batch.plan(args.sources, args.job_dir, notes_path=args.group_notes, outputs=outputs)
-        return {"plan_sha256": plan.sha256, **jsonable(plan)}
+        plan = batch.plan(args.sources, args.job_dir, notes_path=args.group_notes, outputs=outputs,
+                          **_access_choices(args))
+        return {"plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
 
     if args.command == "status":
         progress = batch.status(args.job_dir)
@@ -171,6 +208,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
         "call_limit": progress.call_limit,
         "calls_remaining": progress.calls_remaining,
         "workers": progress.workers,
+        "model_access": access_in_use(progress.plan.model_access) if progress.plan is not None else None,
     }
 
 
