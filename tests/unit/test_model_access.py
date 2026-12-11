@@ -196,10 +196,10 @@ def test_summary_plan_cli_only_offers_claude_access(tmp_path, monkeypatch, capsy
     with pytest.raises(SystemExit) as rejected:
         batch_cli([*args, "--gpt-access", "api"])
     assert rejected.value.code == 2 and "unrecognized arguments: --gpt-access" in capsys.readouterr().err
-    assert batch_cli([*args, "--claude-access", "api", "--api-model", "firm_page=vendor-sonnet"]) == 0
+    assert batch_cli([*args, "--claude-access", "api", "--api-model", "firm_page=claude-opus-5-5"]) == 0
     summary = batch.summary_status(completed.job_dir, "api-pages").plan
     assert json.loads(capsys.readouterr().out)["summary_plan_sha256"] == summary.sha256
-    assert summary.model_access == ModelAccess(claude="api", api_models=(("firm_page", "vendor-sonnet"),))
+    assert summary.model_access == ModelAccess(claude="api", api_models=(("firm_page", "claude-opus-5-5"),))
     assert "model_access" not in jsonable(batch.plan_summary(completed.job_dir, "default-pages"))
 
 
@@ -238,8 +238,8 @@ def test_claude_rejects_21_page_images_before_reservation_or_sdk_request(tmp_pat
 def test_anthropic_request_attaches_page_images_and_maps_effort(tmp_path, monkeypatch):
     monkeypatch.setenv(ANTHROPIC_KEY_ENV, CLAUDE_KEY)
     frozen = batch.plan(_sources(tmp_path), tmp_path / "job", claude_access="api",
-                        api_models={"quote_visual": "vendor-haiku"})
-    client, built = FakeAnthropic([claude_message("vendor-haiku")]), []
+                        api_models={"quote_visual": "claude-opus-5-5"})
+    client, built = FakeAnthropic([claude_message("claude-opus-5-5")]), []
     monkeypatch.setattr(anthropic, "Anthropic", _factory(client, built))
     pdf = synthetic_pdf(tmp_path / "source.pdf", MIXED)
     result = _call(tmp_path, frozen.model_runner(None), engine="claude", model="claude-haiku-5-5",
@@ -252,7 +252,7 @@ def test_anthropic_request_attaches_page_images_and_maps_effort(tmp_path, monkey
     [params] = client.requests
     *images, text = params["messages"][0]["content"]
     assert {key: value for key, value in params.items() if key != "messages"} == {
-        "model": "vendor-haiku", "max_tokens": 32_000, "thinking": {"type": "adaptive"},
+        "model": "claude-opus-5-5", "max_tokens": 32_000, "thinking": {"type": "adaptive"},
         "output_config": {"effort": "high"},
     }
     assert text["type"] == "text" and text["text"].startswith(NOTICE + "1, 3.")
@@ -260,7 +260,7 @@ def test_anthropic_request_attaches_page_images_and_maps_effort(tmp_path, monkey
     [record] = _records(tmp_path / "records")
     facts = record["transport"]
     assert (facts["mode"], facts["provider"], facts["route"], facts["model_id"]) == (
-        "api", "anthropic", "page_images", "vendor-haiku")
+        "api", "anthropic", "page_images", "claude-opus-5-5")
     assert record["model"] == "claude-haiku-5-5" and facts["attached_pages"] == [1, 3]
     assert [image["source"]["media_type"] for image in images] == ["image/png", "image/png"]
     assert [hashlib.sha256(base64.b64decode(image["source"]["data"])).hexdigest() for image in images] == [

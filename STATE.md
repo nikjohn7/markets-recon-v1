@@ -23,7 +23,12 @@ Batch plans can select API access per model family. In API mode Claude steps
 use the Anthropic Messages API and GPT steps use an OpenAI-compatible HTTPS
 endpoint. The summary command selects Claude access independently.
 API calls read keys from the environment, attach page images
-and use the same runner interface, call limits and resume. Resolving companion
+and use the same runner interface, call limits and resume.
+The production profile is the default, and the dashboard can give each
+step, and each summary stage, a model family, model and effort. The service
+checks every step's model against its family and access mode, asks for
+access only for families that some step uses, and stops the whole job as
+interrupted when a provider refuses a key, account or model. Resolving companion
 notes with `group resolve` requires the subscription CLIs. API-only setups
 can specify groups in the source CSV's `group` column.
 
@@ -53,6 +58,7 @@ from verified outputs.
 
 ## Recent Changes
 
+- 2026-12-11: Implemented [model choice per step](tasks/07-model-choice.md). The dashboard's new batch and new summary pages offer the production profile (the default) or custom per-step family, model and effort. Model lists show only models valid for the family and access mode: the Claude list, the Codex CLI models, or a free-text provider ID for GPT by API. The service rejects a model of the wrong family before approval and asks for access only for families in use, so an all-GPT plan never needs Claude access. A provider refusal, or a missing subscription CLI, now stops the whole job at once as interrupted with the message, with no document failures; with several workers only the calls already in flight finish. Default plans are unchanged. The four focused tests pass. The single full run had 1,592 passed and 1 failed, with 661 subtests passed; the failing summary workflow test used a made-up Claude model name, and after the fix it passed on its own. The installed-package check passed. Independent review found no critical issue.
 - 2026-12-11: Fixed two [dashboard](tasks/06-dashboard.md) links. Unverified Markdown citations open the source document. Summary plans named `new` now open their approval page. Both focused tests passed.
 - 2026-12-11: Updated the [dashboard](tasks/06-dashboard.md) after owner review. The overview shows run time per start or resume run. Group notes can be removed before the plan is frozen; the notes and the draft's grouping records move to a `discarded` folder, and nothing is deleted. Pages no longer show calls remaining. The affected app tests passed.
 - 2026-12-11: Implemented the [dashboard](tasks/06-dashboard.md) as the `marketsrecon.app` subpackage, outside the engine's implementation hashes. It covers upload with a full validation report, group notes, plan, approval from the confirmed hash and limit, background start, stop and resume, per-unit progress, results with the evidence panel, failures, frozen page and document views, outputs, and summary runs with downloads. It uses FastAPI, Jinja2, plain CSS and a little JavaScript, with no CDN or external font. Independent review found no security or data-loss defect. It found that a reused pid could make a dead run look live, which is fixed with a per-run worker lock, and that comments cited outside documents, which now state the behavior. Four focused app tests pass. The full run passed 1,587 tests and 661 subtests, along with the installed-package check. A one-time render check of 23 page states found no errors. The product plan now says model access is per model family, and that V1 analysts record decisions in the exported spreadsheet.
@@ -77,7 +83,9 @@ brief is complete, and its private engine parity check passed (24 passed, 0 fail
 The [parallel processing units](tasks/04-parallel-units.md) and
 [model access](tasks/05-model-access.md) briefs are complete. A live API-mode
 run over the five reference documents is a separate owner-approved step.
-The [dashboard](tasks/06-dashboard.md) is complete with synthetic acceptance.
-Next is an owner-approved live run through the dashboard, then packaging
-for the agreed deployment. Provider, deployment, and analyst workflow
+The [dashboard](tasks/06-dashboard.md) and
+[model choice per step](tasks/07-model-choice.md) are complete with synthetic
+acceptance. Next is an owner-approved live run through the dashboard, then
+packaging for the agreed deployment (item 8 in the product plan's delivery
+order). Provider, deployment, and analyst workflow
 decisions remain open in the [product plan](PRODUCT_PLAN.md).

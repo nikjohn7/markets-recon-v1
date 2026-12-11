@@ -185,8 +185,9 @@ A new batch plan freezes the production profile below, and the plan output
 shows every effective value. The operator `plan` command chooses
 [model access](#model-access). Its only model override is
 `--api-model STAGE=MODEL_ID`, which sets the provider model ID for a stage
-using API access. To override other model or stage settings, pass
-`ExtractionSettings` to the Python service's `batch.plan`.
+using API access. The dashboard can choose each step's model family, model
+and effort ([models per step](#models-per-step)). From Python, pass
+`ExtractionSettings` to the service's `batch.plan`.
 
 | Stage | Engine | Model | Effort | Notes |
 | --- | --- | --- | --- | --- |
@@ -270,7 +271,9 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   `OPENAI_API_KEY` for `--gpt-access api` in the environment of `plan`,
   `start` and `resume`. Keys are never written to the plan, call records,
   status or error messages. A plan, start or resume in API mode with a
-  missing key fails before any model call.
+  missing key fails before any model call. Only a family that at least one
+  step uses needs access: a plan whose steps all use GPT records Claude as
+  `subscription` and never asks for `ANTHROPIC_API_KEY` or the Claude CLI.
 - **Base URL.** GPT API mode requires HTTPS for every endpoint, including
   local gateways. The plan freezes `OPENAI_BASE_URL` or, when unset,
   `https://api.openai.com/v1`. If `OPENAI_BASE_URL` is later set to a
@@ -282,6 +285,9 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   stages are `analyze`, `checker`, `arbiter`, `quote_visual` (which also
   covers the qualifier visual check), `evidence` and `reconcile`; summary
   stages are `digest` and `firm_page`. A stage's family must be in API mode.
+  A Claude model ID must be one of the Claude models listed under
+  [models per step](#models-per-step). A GPT model ID can be any provider
+  name that does not name a Claude model.
 - **Effort.** Each stage's effort maps to the provider's setting:
   `output_config.effort` with adaptive thinking for Claude, and
   `reasoning_effort` for GPT.
@@ -294,8 +300,12 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   (HTTP 5xx) waits for the provider's reported delay and is retried by the
   same rule as in subscription mode. Every attempt counts toward the
   approved call limit. A rejected key, missing permission or credit, or
-  unknown model stops the unit, so resume can continue after the setting is
-  fixed. Authorization, call limits, workers and resume work as in
+  unknown model stops the whole job at once, as does a subscription CLI that
+  is not installed: no further call starts, calls already running with other
+  workers finish recording, and the job is `interrupted` with the provider's
+  message (`Model access refused: ...`). No document is marked failed, so
+  resume continues after the key or access is fixed; a wrong model needs a
+  new plan. Authorization, call limits, workers and resume work as in
   subscription mode.
 - **Records.** Each attempt records its mode, provider, base URL, provider
   model ID and the provider-reported token usage. Cost is recorded only when
@@ -307,6 +317,43 @@ model access settings, so it is identical to a plan frozen before model
 access existed. Resolving companion group notes (`group resolve`) still uses
 the subscription CLIs; in an API-only setup, use a `group` column in the
 source CSV instead.
+
+### Models per step
+
+Each step's frozen settings hold its engine (model family), model and
+effort. The production profile in
+[Default configuration](#default-configuration) is the default, and a plan
+with no choices freezes exactly that profile. A plan can instead give any step
+either family, so a client with only one provider, for example only a Codex
+subscription, can run every step on that family. The models a step may use
+depend on its family and that family's access mode
+(`marketsrecon.model_access.family_models`):
+
+| Family | Access | Models |
+| --- | --- | --- |
+| Claude | subscription or API | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` |
+| GPT | subscription | The Codex CLI models in `marketsrecon.llm.CODEX_MODELS` |
+| GPT | API | Any provider model ID, because OpenAI-compatible providers name models differently |
+
+The batch service checks every step when the plan is frozen and on every
+later command, so the terminal command and the dashboard get the same
+checks. A model of the other family, for example `claude-opus-5-5` on a GPT
+step, fails before approval with a sentence that names the step. For a GPT
+step by API, the plan keeps a Codex model name as the step's engine model and
+freezes the provider's ID as that step's API model ID.
+
+In the dashboard, the **Models** section of a new batch offers
+**Production profile** (shown read-only) or **Custom**: one row per step
+(extraction, checker, arbiter, visual check, shared evidence, near-leaf
+reconciliation, and group resolution when group notes are used) with Family,
+Model and Effort. The Model list shows only the models valid for the row's
+family and access mode, or a text box for GPT by API. **All Claude** and
+**All GPT** set every row to one family. Access choices appear only for
+families in use. Group resolution always runs through the subscription CLI
+of its family. The new summary page offers the same choice for source
+digests and firm pages. A custom plan shows "Differs from the production
+profile; results may differ from earlier batches.", and the plan and
+approval screens list each step's frozen model.
 
 Non-default models or providers can change extraction quality. Before relying
 on a new mode, provider or model ID, run it on a batch with known results and
@@ -339,8 +386,10 @@ bullets, subheadings, and inline code spans by default; add
 `--no-format-markdown` to keep the Markdown as plain text. `--title` and
 `--format-markdown` are refused when the binder stage is not selected.
 The `summary plan` command chooses [model access](#model-access) independently
-of the batch plan. Both `digest` and `firm_page` use Claude. Choose the mode
-with `--claude-access` and, in API mode, set provider IDs with `--api-model`.
+of the batch plan. Both `digest` and `firm_page` use Claude by default.
+Choose the mode with `--claude-access` and, in API mode, set provider IDs
+with `--api-model`. The dashboard's new summary page can also give either
+stage a GPT model ([models per step](#models-per-step)).
 
 The plan runs offline and prints the summary plan hash, batch job ID, summary
 ID, and the frozen plan. The plan freezes the batch plan hash, the verified
@@ -508,6 +557,7 @@ See [current state](STATE.md), [Task 01, Shared resumable batch runner](tasks/01
 [Task 02, Batch summaries and binder](tasks/02-batch-summaries.md),
 [Task 03, Production defaults and model transport](tasks/03-production-defaults.md),
 [Task 04, Parallel processing units](tasks/04-parallel-units.md),
-[Task 05, Model access](tasks/05-model-access.md), and
-[Task 06, Dashboard](tasks/06-dashboard.md).
+[Task 05, Model access](tasks/05-model-access.md),
+[Task 06, Dashboard](tasks/06-dashboard.md), and
+[Task 07, Model choice per step](tasks/07-model-choice.md).
 [AGENTS.md](AGENTS.md) is the shared guide for implementation and review.

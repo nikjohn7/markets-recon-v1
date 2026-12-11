@@ -44,6 +44,7 @@ from marketsrecon.transport_inputs import (
     CODEX_OUTPUT_RESERVE,
     READ_OUTPUT_TOKENS,
     TEXT_OUTPUT_TOKENS,
+    AccessStop,
     CallRejected,
     TransportStop,
     claude_size,
@@ -546,8 +547,14 @@ class CliTransport:
                 cwd_files=sorted(path.name for path in cwd.iterdir()),
             )
             facts["provider_prompt_sha256"] = _sha_text(outbound)
-            completed = llm_watchdog.run_cli(argv, engine=request.engine, cwd=cwd, env=env, launch=self.launch,
-                                             on_start=self.on_start, stdin_prompt=outbound)
+            try:
+                completed = llm_watchdog.run_cli(argv, engine=request.engine, cwd=cwd, env=env, launch=self.launch,
+                                                 on_start=self.on_start, stdin_prompt=outbound)
+            except FileNotFoundError:
+                raise AccessStop(
+                    f"The {request.engine} command was not found on this server. "
+                    "Install it and sign in, or choose API access.",
+                ) from None
             completed = subprocess.CompletedProcess(list(request.command), completed.returncode,
                                                     completed.stdout, completed.stderr)
             return TransportResult(completed, facts, self._check_output(request, route, completed, facts))

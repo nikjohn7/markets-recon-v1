@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from marketsrecon.app import outputs, service
+from marketsrecon.app import model_choice, outputs, service
 from marketsrecon.app.errors import AppError
 from marketsrecon.app.storage import valid_batch_id, valid_summary_id
 from marketsrecon.app.web import data, redirect, render
@@ -63,6 +63,7 @@ def _plan_form(request: Request, bid: str, form: outputs.PlanForm, error: AppErr
     context = _batch_context(request, bid)
     context.update(
         form=form, error=error, rule=outputs.SUMMARY_ID_RULE, format_markdown=outputs.FORMAT_MARKDOWN,
+        models=form.models, differs_line=model_choice.DIFFERS,
         preview=outputs.plan_preview(data(request), bid, context["status"]),
         existing=sorted(context["record"].get("summaries", {})),
     )
@@ -77,10 +78,16 @@ def summary_new(request: Request, bid: str):
 @router.post("/batches/{bid}/summaries")
 async def summary_create(request: Request, bid: str):
     valid_batch_id(bid)
-    form = outputs.PlanForm.from_form(await request.form())
+    raw = await request.form()
+    form = outputs.PlanForm.from_form(raw)
     try:
-        sid, stages, title, access = form.validated()
-        service.plan_summary(data(request), bid, sid, stages=stages, title=title, claude_access=access)
+        form.read_models(raw)
+        if form.update:
+            return _plan_form(request, bid, form)
+        sid, stages, title = form.validated()
+        custom = form.profile == model_choice.CUSTOM
+        service.plan_summary(data(request), bid, sid, stages=stages, title=title, claude_access=form.claude_access,
+                             gpt_access=form.gpt_access, steps=form.steps if custom else None)
     except AppError as exc:
         return _plan_form(request, bid, form, exc, exc.status_code)
     return redirect(f"/batches/{bid}/summaries/{sid}")
@@ -98,7 +105,7 @@ def _summary_page(request: Request, bid: str, sid: str, *, error: AppError | Non
     context = _batch_context(request, bid)
     run = outputs.summary_run(data(request), bid, sid)
     context.update(run=run, sid=sid, error=error, dialog=dialog, values=values or {},
-                   format_markdown=outputs.FORMAT_MARKDOWN,
+                   format_markdown=outputs.FORMAT_MARKDOWN, differs_line=model_choice.DIFFERS,
                    batch_sources=len(context["status"].plan.manifest.sources) if context["status"] else None)
     return render(request, "summary.html", context, status_code=status_code)
 

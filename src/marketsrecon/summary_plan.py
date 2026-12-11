@@ -17,7 +17,7 @@ from typing import Self
 from marketsrecon import llm, summarize
 from marketsrecon import results as rc
 from marketsrecon.batch_plan import (
-    BatchError, BatchPlan, ModelSettings, check_model_access, engine_hashes, freeze_model_access,
+    BatchError, BatchPlan, ModelSettings, check_model_access, check_stage_models, engine_hashes, freeze_model_access,
 )
 from marketsrecon.model_access import ModelAccess, runner_for
 from marketsrecon.engine_settings import resolve_engine_settings, resolve_model
@@ -36,6 +36,8 @@ _PLAN_FIELDS = frozenset({
 _OPTIONAL_FIELDS = frozenset({"model_access"})
 # Summary stage -> the stage its model calls record, for per-stage API model IDs.
 API_MODEL_STAGES = {"digest": "digest", "firm_page": "firm_page"}
+# Summary stage -> the step's name in errors and on the dashboard.
+STEP_NAMES = {"digest": "source digest", "firm_page": "firm page"}
 
 
 def _hex(value: object, digits: int) -> bool:
@@ -268,6 +270,10 @@ class SummaryPlan:
             raise BatchError("Frozen summary settings cannot be honored")
         self.settings.verify(self.stages)
         check_model_access(self.model_access, self.stage_engines)
+        stages = {"digest": self.settings.digest}
+        if self.settings.firm_page is not None:
+            stages["firm_page"] = self.settings.firm_page
+        check_stage_models(stages, self.model_access, STEP_NAMES)
         if self.implementation != engine_hashes():
             raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
 

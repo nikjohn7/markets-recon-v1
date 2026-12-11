@@ -16,7 +16,7 @@
 {#- Stage, family, model and effort of each model stage. -#}
 {% macro stage_table(panel, id) -%}
 <details class="details ov-stages">
-  <summary aria-controls="{{ id }}">{{ ui.icon("expand_more") }}<span>Production defaults. Expand to see each stage's model.</span></summary>
+  <summary aria-controls="{{ id }}">{{ ui.icon("expand_more") }}<span>{% if panel.differs %}{{ panel.differs_line }}{% else %}Production defaults.{% endif %} Expand to see each stage's model.</span></summary>
   <div class="table-wrap mt-sm" id="{{ id }}">
     <table class="table">
       <caption class="sr-only">Stage, model family, model and effort for each stage of this plan</caption>
@@ -44,7 +44,7 @@
 </dl>
 <div class="stack stack--sm">
   <h3 class="text-headline-sm">Model access</h3>
-  {{ ui.model_access_readonly(view.model_access) }}
+  {{ ui.model_access_readonly(view.model_access, panel.families) }}
 </div>
 {{ stage_table(panel, stage_id) }}
 {%- endmacro %}

@@ -94,6 +94,8 @@
   {% call ui.banner("warning", "Call limit reached.", "Batch stopped at the call limit (" ~ (view.calls_used | count) ~ " of " ~ (view.call_limit | count) ~ " used). Finished units are kept. Check Failures for repeated attempts before approving a higher limit.") %}
   <button type="button" class="btn btn--primary" data-dialog-open="limit-dialog" aria-haspopup="dialog">Approve a higher limit</button>
   {% endcall %}
+  {%- elif page_state == "interrupted" and view.cause == "access" %}
+  {{ ui.banner("warning", "The batch stopped: a provider refused model access.", view.error, note="Fix the model access, key or account, then resume. " ~ interrupted_detail) }}
   {%- elif page_state == "interrupted" %}
   {{ ui.banner("warning", "The batch was interrupted before it finished.", interrupted_detail) }}
   {%- elif page_state == "failed" %}
@@ -107,10 +109,10 @@
       <p>Resume uses the existing approval.</p>
       <p>Unfinished units rerun; finished and failed sources are kept.</p>
     </div>
-    {%- if page_state == "failed" %}
+    {%- if page_state == "failed" or view.cause == "access" %}
     <div class="stack stack--sm">
       <h3 class="text-headline-sm">Model access</h3>
-      {{ ui.model_access_readonly(view.model_access) }}
+      {{ ui.model_access_readonly(view.model_access, panel.families) }}
     </div>
     {%- endif %}
     <form method="post" action="/batches/{{ bid }}/resume" class="row gap-md ov-resume-form">
@@ -258,7 +260,7 @@
     </div>
     <div class="stack stack--sm">
       <h3 class="text-headline-sm">Model access</h3>
-      {{ ui.model_access_readonly(view.model_access) }}
+      {{ ui.model_access_readonly(view.model_access, panel.families) }}
     </div>
     {{ ov.stage_table(panel, "dialog-stage-list") }}
   </div>

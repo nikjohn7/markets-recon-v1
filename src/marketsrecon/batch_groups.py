@@ -18,6 +18,7 @@ from marketsrecon.batch_plan import (
     ModelSettings,
     ResolvedGroup,
     build_units,
+    check_stage_models,
     default_model_settings,
     file_sha256,
     freeze_manifest,
@@ -94,6 +95,8 @@ class GroupingRequest:
         if type(self.call_limit) is not int or self.call_limit != 1:
             raise BatchError("Group resolution request must allow exactly one call")
         self.settings.verify()
+        # Group resolution runs through the subscription CLIs.
+        check_stage_models({"grouper": self.settings}, None)
         if self.implementation != _resolver_hashes():
             raise BatchError("Frozen group resolver code or prompt changed")
         self.manifest.verify()

@@ -11,7 +11,9 @@ for GPT steps (engine ``codex``):
   API when unset).
 
 The families are independent, so Claude can run by subscription while GPT
-runs by API. In API mode a plan also freezes the GPT base URL and optional
+runs by API. Only a family that at least one plan step uses needs access: a
+family no step uses keeps the default and its key is never asked for.
+``family_models`` says which models a step of each family may use. In API mode a plan also freezes the GPT base URL and optional
 per-stage provider model IDs, because providers such as OpenRouter name
 models differently. A plan that keeps both defaults records nothing, so its
 content and hash are those of a plan frozen before model access existed.
@@ -37,12 +39,16 @@ from marketsrecon.api_transport import (
     OpenAICompatibleTransport,
 )
 from marketsrecon.cli_transport import CliTransport, TransportRequest, TransportResult, TransportStop
+from marketsrecon.llm import CLAUDE_MODELS, CODEX_MODELS
 
 SUBSCRIPTION = "subscription"
 API = "api"
 ACCESS_MODES = (SUBSCRIPTION, API)
 # Model family -> the engine its steps use.
 FAMILY_ENGINES = {"claude": "claude", "gpt": "codex"}
+# Engine -> the model family its steps belong to.
+ENGINE_FAMILY = {engine: family for family, engine in FAMILY_ENGINES.items()}
+FAMILY_NAMES = {"claude": "Claude", "gpt": "GPT"}
 _KEYS = {"claude": ANTHROPIC_KEY_ENV, "gpt": OPENAI_KEY_ENV}
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 _FIELDS = frozenset({"claude", "gpt", "gpt_base_url", "api_models"})
@@ -50,6 +56,41 @@ _FIELDS = frozenset({"claude", "gpt", "gpt_base_url", "api_models"})
 
 class ModelAccessError(ValueError):
     """A model access setting or its environment cannot be honored."""
+
+
+def family_models(family: str, mode: str) -> tuple[str, ...] | None:
+    """The models a step of ``family`` may use with access ``mode``.
+
+    Claude steps choose from ``CLAUDE_MODELS`` by subscription or API. GPT
+    steps by subscription choose from the Codex CLI's ``CODEX_MODELS``. GPT by
+    API returns ``None``, meaning any provider model ID, because
+    OpenAI-compatible providers such as OpenRouter name models differently.
+    """
+    if mode not in ACCESS_MODES:
+        raise ModelAccessError(f"Model access must be one of: {', '.join(ACCESS_MODES)}")
+    if family == "claude":
+        return CLAUDE_MODELS
+    if family == "gpt":
+        return None if mode == API else CODEX_MODELS
+    raise ModelAccessError(f"Unknown model family: {family}")
+
+
+def check_model(step: str, family: str, mode: str, model: object) -> None:
+    """Fail with a plain sentence unless ``model`` suits the step's model family and access mode."""
+    valid = family_models(family, mode)
+    if valid is not None and model in valid:
+        return
+    if not isinstance(model, str) or _MODEL_ID.fullmatch(model) is None:
+        raise ModelAccessError(f"The {step} step needs a model name of letters, digits and . _ : / @ + - characters.")
+    if family == "gpt" and "claude" in model.lower():
+        raise ModelAccessError(f"The {step} step uses GPT, but {model} is a Claude model. Choose a GPT model.")
+    if family == "claude":
+        raise ModelAccessError(
+            f"The {step} step uses Claude, but {model} is not a Claude model. Choose one of: {', '.join(valid)}.")
+    if valid is not None:
+        raise ModelAccessError(
+            f"The {step} step uses GPT by subscription, but {model} is not a Codex model. "
+            f"Choose one of: {', '.join(valid)}.")
 
 
 def normalize_base_url(value: str) -> str:
@@ -148,12 +189,19 @@ def choose(
 def freeze(
     access: ModelAccess, stage_engines: Mapping[str, str], environ: Mapping[str, str] | None = None,
 ) -> ModelAccess | None:
-    """Verify the choices for a new plan; ``None`` when both families keep the default."""
+    """Verify the choices for a new plan; ``None`` when both families keep the default.
+
+    A family that no stage uses keeps subscription access, so the plan never
+    records API access for it and never asks for its key.
+    """
     order = list(stage_engines)
     unknown = [stage for stage, _ in access.api_models if stage not in stage_engines]
     if unknown:
         raise ModelAccessError(f"Unknown plan stage for an API model ID: {unknown[0]}; expected one of {', '.join(order)}")
-    ordered = ModelAccess(access.claude, access.gpt, access.gpt_base_url,
+    used = {ENGINE_FAMILY.get(engine) for engine in stage_engines.values()}
+    ordered = ModelAccess(access.claude if "claude" in used else SUBSCRIPTION,
+                          access.gpt if "gpt" in used else SUBSCRIPTION,
+                          access.gpt_base_url if "gpt" in used else None,
                           tuple(sorted(access.api_models, key=lambda entry: order.index(entry[0]))))
     ordered.verify(stage_engines)
     ordered.require_environment(environ)

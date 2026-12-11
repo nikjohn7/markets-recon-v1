@@ -25,7 +25,7 @@ so authorization, call limits, recording, workers and resume are unchanged.
   delay, so ``llm.call_parsed`` records the attempt and applies its usual
   rate-limit retry, and both attempts count toward the call limit. An
   authentication, payment, permission or unknown-model error stops the
-  processing unit; any other provider error fails the call. A Claude reply
+  whole job; any other provider error fails the call. A Claude reply
   that fails mid-stream after HTTP 200 is classified by its error event, so
   an overloaded or rate-limited stream is retried like HTTP 529 or 429.
 - A reply must hold one complete text answer by the requested model, with no
@@ -67,6 +67,7 @@ from marketsrecon.page_render import IMAGE_MAX_PAGES
 from marketsrecon.transport_inputs import (
     READ_OUTPUT_TOKENS,
     TEXT_OUTPUT_TOKENS,
+    AccessStop,
     CallRejected,
     TransportStop,
     claude_size,
@@ -93,7 +94,7 @@ ANTHROPIC_REQUEST_BYTES = 32_000_000
 OPENAI_REQUEST_BYTES = 50_000_000
 OPENAI_IMAGE_DETAIL = "high"
 DOCUMENT_REFERENCE = "the attached document"
-# Account, key, model-name and payment problems fail every call alike, so they stop the unit.
+# Account, key, model-name and payment problems fail every call alike, so they stop the whole job.
 STOP_STATUSES = frozenset({401, 402, 403, 404})
 UNKNOWN_MODEL_ERRORS = frozenset({"model_not_found", "model_not_found_error", "unknown_model"})
 # A Claude stream can fail after HTTP 200 with an error event; its type names the status it stands for.
@@ -110,8 +111,8 @@ _SECRET_PATTERNS = (
 _TOKEN_NAMES = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
-class ApiStop(TransportStop):
-    """The provider refused the account, key, payment or model; the processing unit stops."""
+class ApiStop(AccessStop):
+    """The provider refused the account, key, payment or model; the whole job stops."""
 
 
 class ApiCallError(CallRejected):

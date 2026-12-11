@@ -20,14 +20,12 @@ from marketsrecon.batch_plan import BatchError, access_in_use
 from marketsrecon.csvio import read_csv
 from marketsrecon.results import load_results
 from marketsrecon.summary_plan import (
-    default_digest_settings,
-    default_firm_page_settings,
     expected_firms,
     proposed_call_limit,
     validate_summary_id,
 )
 
-from marketsrecon.app import service, worker
+from marketsrecon.app import model_choice, service, worker
 from marketsrecon.app.errors import AppError, classify, invalid, not_found
 from marketsrecon.app.formatting import elapsed, fmt_int, plural
 from marketsrecon.app.storage import DataDir
@@ -293,11 +291,27 @@ class SummaryRun:
         return bool(self.plan) and "binder" in self.plan.stages
 
     @property
-    def claude_access(self) -> str:
+    def families(self) -> tuple[str, ...]:
+        """The model families the plan's steps use."""
+        return model_choice.plan_families(self.plan.stage_engines) if self.plan else ()
+
+    @property
+    def access(self) -> dict:
+        return access_in_use(self.plan.model_access) if self.plan else {}
+
+    @property
+    def access_text(self) -> str:
+        """"Claude: Subscription", or one sentence per family the plan uses."""
         if not self.plan:
             return "—"
-        mode = access_in_use(self.plan.model_access).get("claude", "subscription")
-        return "Claude: API" if mode == "api" else "Claude: Subscription"
+        access = self.access
+        parts = [f"{model_choice.FAMILY_NAMES[family]}: {'API' if access.get(family) == 'api' else 'Subscription'}"
+                 for family in self.families]
+        return ". ".join(parts)
+
+    @property
+    def differs(self) -> bool:
+        return bool(self.plan) and model_choice.summary_differs(self.plan)
 
     @property
     def expected_outputs(self) -> str:
@@ -506,11 +520,10 @@ class PlanPreview:
     excluded: tuple[str, ...]
     firms: int
     limits: dict
-    models: tuple[tuple[str, str, str, str], ...]
 
 
 def plan_preview(data: DataDir, bid: str, status: batch.BatchStatus | None) -> PlanPreview | None:
-    """Sources, expected outputs and stage models for the form; `None` when they cannot be read."""
+    """Sources and expected outputs for the form; `None` when they cannot be read."""
     if status is None or status.plan is None or not status.state.outputs_ready:
         return None
     try:
@@ -522,46 +535,71 @@ def plan_preview(data: DataDir, bid: str, status: batch.BatchStatus | None) -> P
         excluded = tuple(f"{source.firm}, {source.source}" for source in sources
                          if source.source_id not in with_document)
         firms = len(expected_firms(results))
-        models = []
-        for label, settings in (("Source digests", default_digest_settings()),
-                                ("Firm pages", default_firm_page_settings())):
-            models.append((label, ENGINE_FAMILIES.get(settings.engine, settings.engine), settings.model,
-                           settings.effort))
     except Exception:
         return None
     limits = {through: proposed_call_limit(included, firms if "firm_pages" in stages else 0)
               for through, stages in SUMMARY_THROUGH.items()}
-    return PlanPreview(included, len(sources), excluded, firms, limits, tuple(models))
+    return PlanPreview(included, len(sources), excluded, firms, limits)
 
 
 @dataclass
 class PlanForm:
+    """The summary plan form. Model fields are those of `model_choice` for the `digest` and
+    `firm_page` steps; `action=update` or a shortcut (`all_family`) re-renders the form."""
+
     summary_id: str = ""
     through: str = "binder"
     title: str = ""
     claude_access: str = "subscription"
+    gpt_access: str = "subscription"
+    profile: str = model_choice.PRODUCTION
+    steps: dict = field(default_factory=dict)
+    # Update models or a shortcut: show the chosen models again and build nothing.
+    update: bool = False
 
     @classmethod
     def from_form(cls, form) -> PlanForm:
         def text(key: str, default: str = "") -> str:
             value = form.get(key)
             return value.strip() if isinstance(value, str) else default
-        return cls(text("summary_id"), text("through", "binder"), text("title"), text("claude_access", "subscription"))
+        return cls(text("summary_id"), text("through", "binder"), text("title"), text("claude_access", "subscription"),
+                   text("gpt_access", "subscription"), text("model_profile", model_choice.PRODUCTION),
+                   update=text("action") == "update" or bool(text("all_family")))
 
-    def validated(self) -> tuple[str, tuple[str, ...], str | None, str]:
-        """(summary ID, stages, binder title, Claude access), or a 400 `AppError`."""
+    @property
+    def modes(self) -> dict:
+        return {"claude": self.claude_access, "gpt": self.gpt_access}
+
+    @property
+    def models(self) -> model_choice.ModelChoice:
+        profile = self.profile if self.profile in model_choice.PROFILES else model_choice.PRODUCTION
+        modes = {family: mode if mode in ("subscription", "api") else "subscription"
+                 for family, mode in self.modes.items()}
+        return model_choice.model_choice(profile, self.steps, model_choice.SUMMARY_STEPS, modes)
+
+    def read_models(self, form) -> None:
+        """Read the access, profile and step choices; a 400 `AppError` when one is not allowed."""
+        if self.claude_access not in ("subscription", "api") or self.gpt_access not in ("subscription", "api"):
+            raise invalid("Model access must be Subscription or API.")
+        self.profile = model_choice.read_profile(form, model_choice.PRODUCTION)
+        if self.profile == model_choice.CUSTOM:
+            self.steps = model_choice.read_steps(form, model_choice.SUMMARY_STEPS, {}, self.modes,
+                                                 refresh=self.update)
+
+    def validated(self) -> tuple[str, tuple[str, ...], str | None]:
+        """(summary ID, stages, binder title), or a 400 `AppError`."""
         try:
             sid = validate_summary_id(self.summary_id)
         except BatchError:
             raise invalid(f"Enter a valid summary ID. {SUMMARY_ID_RULE}", "Check the summary ID.") from None
         if self.through not in SUMMARY_THROUGH:
             raise invalid("Choose Source digests, Firm pages or Word binder under Run through.")
-        if self.claude_access not in ("subscription", "api"):
+        if self.claude_access not in ("subscription", "api") or self.gpt_access not in ("subscription", "api"):
             raise invalid("Model access must be Subscription or API.")
         title = self.title if self.through == "binder" and self.title else None
         if title is not None and (len(title) > 200 or any(ord(char) < 32 for char in title)):
             raise invalid("Enter a binder title of up to 200 characters.")
-        return sid, tuple(SUMMARY_THROUGH[self.through]), title, self.claude_access
+        return sid, tuple(SUMMARY_THROUGH[self.through]), title
 
 
 __all__ = [

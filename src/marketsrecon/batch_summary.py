@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from marketsrecon.batch_plan import BatchError, ModelSettings, choose_model_access, engine_hashes
+from marketsrecon.batch_plan import ACCESS_REFUSED, BatchError, ModelSettings, choose_model_access, engine_hashes
 from marketsrecon.batch_store import AttemptRecord, JobBusy, JobStore
 from marketsrecon.batch_workers import DEFAULT_WORKERS, latest_workers, validate_workers
 from marketsrecon.llm import Runner
@@ -44,6 +44,7 @@ from marketsrecon.summary_store import (
     summary_run_guard,
     verify_batch_binding,
 )
+from marketsrecon.transport_inputs import AccessStop
 
 
 __all__ = (
@@ -314,6 +315,10 @@ def _process(
         except (KeyboardInterrupt, SystemExit):
             writer.update_state(status="interrupted", error="Summary run stopped before completion")
             raise
+        except AccessStop as exc:
+            # A refused key, account or model fails every call alike, so the run stops for resume.
+            writer.update_state(status="interrupted", error=f"{ACCESS_REFUSED}: {exc}")
+            raise BatchError(f"{ACCESS_REFUSED}: {exc}") from None
         except Exception as exc:
             writer.update_state(status="failed", error=str(exc))
             if isinstance(exc, BatchError):

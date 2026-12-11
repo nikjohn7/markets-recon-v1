@@ -35,6 +35,14 @@ class TransportStop(RecordingError):
     """
 
 
+class AccessStop(TransportStop):
+    """The provider refused the key, account, payment or model, or the model CLI is missing.
+
+    Every call of that model family would fail the same way, so the whole job
+    stops at once and is marked interrupted. Resume continues once access is fixed.
+    """
+
+
 def stdin_bytes(prompt: str) -> int:
     if "\x00" in prompt:
         raise TransportStop("the prompt contains a NUL character")

@@ -64,22 +64,29 @@ reviewed result and regenerate or withhold summaries after material changes.
    Make the reviewed production profile the batch service default, with a
    model transport that reads PDF pages as the profile requires and
    model-assisted near-leaf reconciliation under the plan's authorization.
-4. Process independent units of one job, and the items of a summary run, in
+4. [Parallel processing units](tasks/04-parallel-units.md). Process
+   independent units of one job, and the items of a summary run, in
    parallel with bounded concurrency. They share their run's authorization,
    call limit, and single-writer state.
-5. Reach models through either the subscription CLIs or a direct API,
-   selectable per model family in each frozen plan, reusing the shared page
-   rendering. Check the
+5. [Model access](tasks/05-model-access.md). Reach models through either the
+   subscription CLIs or a direct API, selectable per model family in each
+   frozen plan, reusing the shared page rendering. Check the
    account and billing for the chosen access route, and the CLI version when
    that route is a subscription CLI, before a live run.
-6. Connect the shared service to the app worker and an approved production
-   model adapter. Prove progress, recovery, and evidence handling against an
-   owner-approved control.
-7. Build the dashboard workflow from input through evidence review and export.
-   Confirm analyst actions and how analysts group their work before completing
-   the review interface.
-8. Validate a packaged deployment, data access, retention, and recovery in the
-   agreed client environment.
+6. [Dashboard](tasks/06-dashboard.md). Connect the shared service to the app
+   worker and an approved production model adapter, and build the dashboard
+   workflow from input through evidence review and export. Prove progress,
+   recovery, and evidence handling against an owner-approved control.
+   Confirm analyst actions and how analysts group their work before
+   completing the review interface.
+7. [Model choice per step](tasks/07-model-choice.md). Let the operator choose
+   each step's model family and model, with the production profile as the
+   default, so a client with one provider can run every step on it.
+8. Packaging. Validate a packaged deployment, data access, retention, and
+   recovery in the agreed client environment.
+
+Each item's number is its task number. Its brief is added to `tasks/` when
+work on it starts.
 
 Provider choice, authentication, hosting, repository ownership, access and
 retention, expected workload, and analyst review actions still need owner or

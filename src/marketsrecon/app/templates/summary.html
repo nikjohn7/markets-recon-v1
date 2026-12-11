@@ -59,13 +59,10 @@
       </dl>
       <div class="stack stack--sm">
         <h3 class="text-headline-sm">Model access</h3>
-        <dl class="dl">
-          <dt>Claude</dt><dd>{{ "API" if run.claude_access == "Claude: API" else "Subscription" }}</dd>
-          <dt>GPT</dt><dd>Not used by summaries</dd>
-        </dl>
-        <p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+        {{ ui.model_access_readonly(run.access, run.families) }}
       </div>
       {{ sm.stage_models(run) }}
+      {%- if run.differs %}<p class="text-body-sm text-amber font-medium">{{ differs_line }}</p>{% endif %}
     </div>
     <div class="summary-plan__limit stack stack--md">
       <div class="stat">
@@ -93,6 +90,8 @@
   {%- else %}
   {%- if sv.label == "Failed" %}
   {{ ui.banner("error", "Summary run failed.", sv.error, note="Fix the cause, then resume.") }}
+  {%- elif sv.cause == "access" %}
+  {{ ui.banner("warning", "The summary run stopped: a provider refused model access.", sv.error, note="Fix the model access, key or account, then resume.") }}
   {%- endif %}
   {{ sm.stage_list(run, live=sv.running) }}
   {%- if sv.running %}
@@ -149,7 +148,7 @@
 {%- set limit_value = values.call_limit if values.call_limit else plan.proposed_call_limit %}
 {%- set workers_value = values.workers if values.workers else 3 %}
 {% call ui.dialog("approve-summary", "Approve and start summary run",
-    run.expected_outputs ~ ". Call limit " ~ (plan.proposed_call_limit | count) ~ ". " ~ run.claude_access ~ ". Workers: 3.") %}
+    run.expected_outputs ~ ". Call limit " ~ (plan.proposed_call_limit | count) ~ ". " ~ run.access_text ~ ". Workers: 3.") %}
 <form method="post" action="/batches/{{ bid }}/summaries/{{ sid }}/approve" data-allow-resubmit>
   {{ ui.csrf_field() }}
   <input type="hidden" name="plan_sha256" value="{{ plan.sha256 }}">
@@ -160,7 +159,7 @@
       <dt>Batch job ID</dt><dd class="mono break-all">{{ plan.job_id }}</dd>
       <dt>Summary plan hash</dt><dd class="mono break-all">{{ plan.sha256 }}</dd>
       <dt>Run through</dt><dd>{{ run.through }}{% if run.has_binder and run.binder_title %} · “{{ run.binder_title }}”{% endif %}</dd>
-      <dt>Model access</dt><dd>{{ run.claude_access }}</dd>
+      <dt>Model access</dt><dd>{{ run.access_text }}</dd>
     </dl>
     <div class="row gap-lg wrap">
       <div class="field">

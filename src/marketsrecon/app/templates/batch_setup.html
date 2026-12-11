@@ -1,4 +1,4 @@
-{#- Draft setup: files, validation report, outputs, model access, companion groups, Build plan.
+{#- Draft setup: files, validation report, outputs, models and model access, companion groups, Build plan.
     Context from routes_batches._setup_context. Inputs that belong to the plan form carry form="plan-form". -#}
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
@@ -80,29 +80,42 @@
   </form>
 </section>
 
-<section class="grid-2 setup-grid" aria-label="Model access and companion groups">
-  <fieldset class="card fieldset setup-access">
-    <legend class="legend legend--section">Model access</legend>
+<section class="card stack stack--lg" id="models" aria-labelledby="models-title">
+  <div class="stack stack--xs">
+    <h2 class="section-title" id="models-title">Models</h2>
+    <p class="text-body-sm text-muted">Keep the production profile, or choose a model family, model and effort for each step. Each step lists only its family's models for the chosen access.</p>
+  </div>
+  {{ ui.model_steps(models, differs_line, "/batches/" ~ bid ~ "/models", form_id="plan-form") }}
+  <div class="stack stack--md setup-access">
+    <h3 class="text-label-lg">Model access</h3>
+    {%- if "claude" in models.families %}
     <fieldset class="choice-row">
       <legend class="legend">Claude</legend>
-      <label class="choice"><input type="radio" name="claude_access" value="subscription" form="plan-form"{% if claude_access == "subscription" %} checked{% endif %}> Subscription</label>
-      <label class="choice"><input type="radio" name="claude_access" value="api" form="plan-form"{% if claude_access == "api" %} checked{% endif %}> API</label>
+      <label class="choice"><input type="radio" name="claude_access" value="subscription" form="plan-form" data-model-auto{% if claude_access == "subscription" %} checked{% endif %}> Subscription</label>
+      <label class="choice"><input type="radio" name="claude_access" value="api" form="plan-form" data-model-auto{% if claude_access == "api" %} checked{% endif %}> API</label>
     </fieldset>
+    {%- endif %}
+    {%- if "gpt" in models.families %}
     <fieldset class="choice-row">
       <legend class="legend">GPT</legend>
-      <label class="choice"><input type="radio" name="gpt_access" value="subscription" form="plan-form" data-gpt-access{% if gpt_access == "subscription" %} checked{% endif %}> Subscription</label>
-      <label class="choice"><input type="radio" name="gpt_access" value="api" form="plan-form" data-gpt-access{% if gpt_access == "api" %} checked{% endif %}> API</label>
+      <label class="choice"><input type="radio" name="gpt_access" value="subscription" form="plan-form" data-gpt-access data-model-auto{% if gpt_access == "subscription" %} checked{% endif %}> Subscription</label>
+      <label class="choice"><input type="radio" name="gpt_access" value="api" form="plan-form" data-gpt-access data-model-auto{% if gpt_access == "api" %} checked{% endif %}> API</label>
     </fieldset>
+    {%- endif %}
     <p class="text-body-sm text-muted">
-      Claude steps: check, arbiter, visual checks. GPT steps: analyze, evidence gate, reconcile.
-      API mode reads <span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span> from the server's environment. Keys are never shown or stored.
+      Access shows for each model family a step uses. API mode reads <span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span> from the server's environment. Keys are never shown or stored.
+      {%- if "gpt" in models.families %} GPT by API takes the provider's model ID, for example from an OpenAI-compatible provider.{% endif %}
     </p>
+    {%- if "gpt" in models.families %}
     <p class="text-body-sm text-muted" id="gpt-base-url"{% if gpt_access != "api" %} hidden{% endif %}>
       {%- if base_url %}GPT base URL: <span class="mono break-all">{{ base_url }}</span> (from <span class="mono">{{ base_url_env }}</span>; OpenAI's API when unset)
       {%- else %}GPT base URL: {{ base_url_error }}{% endif -%}
     </p>
-  </fieldset>
+    {%- endif %}
+  </div>
+</section>
 
+<section aria-label="Companion groups">
   <div class="card stack stack--md">
     <h2 class="section-title">Companion groups</h2>
     {%- if grouping.state == "resolved" %}

@@ -153,17 +153,85 @@
 {%- endif %}
 {%- endmacro %}
 
-{#- Model access after freeze. access: batch_plan.access_in_use(...) dict. -#}
-{% macro model_access_readonly(access, summary=False) -%}
+{#- Model access after freeze. access: batch_plan.access_in_use(...) dict; families: the
+    families the plan's steps use ("claude", "gpt"). -#}
+{% macro model_access_readonly(access, families=("claude", "gpt")) -%}
 <dl class="dl">
+  {%- if "claude" in families %}
   <dt>Claude</dt><dd>{{ access.claude | access }}</dd>
-  {%- if summary %}
-  <dt>GPT</dt><dd>Not used by summaries.</dd>
-  {%- else %}
+  {%- endif %}
+  {%- if "gpt" in families %}
   <dt>GPT</dt><dd>{{ access.gpt | access }}{% if access.gpt == "api" and access.gpt_base_url %} · <span class="mono">{{ access.gpt_base_url }}</span>{% endif %}</dd>
   {%- endif %}
 </dl>
 <p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+{%- endmacro %}
+
+{#- Per-step model choice before freeze. models: model_choice.ModelChoice. form_id: the form the
+    inputs belong to when they sit outside it; update_action: where Update models and the
+    shortcuts submit. Changing a profile, family or access choice submits Update models (app.js). -#}
+{% macro model_steps(models, differs_line, update_action, form_id=None) -%}
+{%- set fa = (' form="' ~ form_id ~ '"') | safe if form_id else "" %}
+<fieldset class="choice-row">
+  <legend class="legend">Profile</legend>
+  <label class="choice"><input type="radio" name="model_profile" value="production"{{ fa }} data-model-auto{% if not models.custom %} checked{% endif %}> Production profile</label>
+  <label class="choice"><input type="radio" name="model_profile" value="custom"{{ fa }} data-model-auto{% if models.custom %} checked{% endif %}> Custom</label>
+</fieldset>
+<div class="table-wrap">
+  <div class="table-scroll">
+    <table class="table">
+      <caption class="sr-only">Model family, model and effort for each step</caption>
+      <thead><tr><th scope="col">Step</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+      <tbody>
+        {%- if models.custom %}
+        {%- for row in models.rows %}
+        <tr data-model-step="{{ row.stage }}">
+          <th scope="row">{{ row.label }}<input type="hidden" name="shown_family_{{ row.stage }}" value="{{ row.family }}"{{ fa }}></th>
+          <td>
+            <select class="select" name="family_{{ row.stage }}" aria-label="{{ row.label }} family"{{ fa }} data-model-auto>
+              <option value="claude"{% if row.family == "claude" %} selected{% endif %}>Claude</option>
+              <option value="gpt"{% if row.family == "gpt" %} selected{% endif %}>GPT</option>
+            </select>
+          </td>
+          <td>
+            {%- if row.models is none %}
+            <input class="input mono" type="text" name="model_{{ row.stage }}" value="{{ row.model }}" maxlength="200" required autocomplete="off" spellcheck="false" aria-label="{{ row.label }} provider model ID"{{ fa }}>
+            {%- else %}
+            <select class="select mono" name="model_{{ row.stage }}" aria-label="{{ row.label }} model"{{ fa }}>
+              {%- for model in row.models %}
+              <option value="{{ model }}"{% if model == row.model %} selected{% endif %}>{{ model }}</option>
+              {%- endfor %}
+            </select>
+            {%- endif %}
+          </td>
+          <td>
+            <select class="select" name="effort_{{ row.stage }}" aria-label="{{ row.label }} effort"{{ fa }}>
+              {%- for effort in row.efforts %}
+              <option value="{{ effort }}"{% if effort == row.effort %} selected{% endif %}>{{ effort }}</option>
+              {%- endfor %}
+            </select>
+          </td>
+        </tr>
+        {%- endfor %}
+        {%- else %}
+        {%- for row in models.production %}
+        <tr><th scope="row">{{ row.label }}</th><td>{{ row.family_name }}</td><td class="mono">{{ row.model }}</td><td>{{ row.effort }}</td></tr>
+        {%- endfor %}
+        {%- endif %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{%- if models.differs %}
+<p class="text-body-sm text-amber font-medium">{{ differs_line }}</p>
+{%- elif not models.custom %}
+<p class="text-body-sm text-muted">The production profile, frozen in the plan.</p>
+{%- endif %}
+<div class="row gap-sm wrap">
+  <button class="btn btn--secondary btn--compact" type="submit" name="all_family" value="claude" formaction="{{ update_action }}" formnovalidate{{ fa }}>All Claude</button>
+  <button class="btn btn--secondary btn--compact" type="submit" name="all_family" value="gpt" formaction="{{ update_action }}" formnovalidate{{ fa }}>All GPT</button>
+  <button class="btn btn--secondary btn--compact" type="submit" name="action" value="update" formaction="{{ update_action }}" formnovalidate{{ fa }} data-model-update>Update models</button>
+</div>
 {%- endmacro %}
 
 {#- Dialog shell on a native <dialog>. Open it with a button carrying

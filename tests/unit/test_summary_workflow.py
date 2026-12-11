@@ -200,12 +200,12 @@ def test_missing_or_mismatched_authorization_stops_a_resume(completed):
 def test_start_and_resume_use_the_recorded_model_settings(completed, monkeypatch):
     plan = _plan(completed)
     frozen = {"digest": plan.settings.digest, "firm_page": plan.settings.firm_page}
-    monkeypatch.setattr(summarize, "DIGEST_MODEL", "example-other-digest-model")
+    monkeypatch.setattr(summarize, "DIGEST_MODEL", "claude-haiku-5-5")
     monkeypatch.setattr(summarize, "DIGEST_EFFORT", "low" if frozen["digest"].effort != "low" else "high")
-    monkeypatch.setattr(summarize, "FIRMPAGE_MODEL", "example-other-page-model")
+    monkeypatch.setattr(summarize, "FIRMPAGE_MODEL", "claude-opus-5-5")
     monkeypatch.setattr(summarize, "FIRMPAGE_EFFORT", "low" if frozen["firm_page"].effort != "low" else "high")
     # The plan builder now resolves different defaults; the frozen plan keeps its own.
-    assert _plan(completed).settings.digest.model == "example-other-digest-model"
+    assert _plan(completed).settings.digest.model == "claude-haiku-5-5"
     assert batch.summary_status(completed.job_dir, plan.summary_id).plan.settings == plan.settings
     approval = summary_authorization(plan)
     interrupted_firm = RICH_FIRMS[1][0]

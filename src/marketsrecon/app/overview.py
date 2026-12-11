@@ -15,10 +15,10 @@ from pathlib import Path
 from marketsrecon import results as rc
 from marketsrecon.batch import BatchStatus
 from marketsrecon.batch_dispatch import read_calls
-from marketsrecon.batch_plan import BatchPlan
+from marketsrecon.batch_plan import BatchPlan, ModelSettings
 from marketsrecon.batch_store import JobStore
 
-from marketsrecon.app import worker
+from marketsrecon.app import model_choice, worker
 from marketsrecon.app.formatting import (
     DASH, access_label, access_line, elapsed, fmt_date, fmt_datetime, fmt_duration, fmt_int, fmt_time, plural,
 )
@@ -88,8 +88,12 @@ class PlanUnit:
     pdf: str
 
 
-def stage_rows(frozen: BatchPlan, access: dict) -> list[StageRow]:
-    """Each model stage of the frozen plan with its family, model and effort."""
+def stage_rows(frozen: BatchPlan, access: dict, grouper: ModelSettings | None = None) -> list[StageRow]:
+    """Each model stage of the frozen plan with its family, model and effort.
+
+    `grouper` is the group resolution request's settings when the plan uses
+    group notes; group resolution always runs through the subscription CLIs.
+    """
     settings = frozen.settings
     api_models = {stage: model for stage, model in access.get("api_models") or ()}
 
@@ -108,6 +112,9 @@ def stage_rows(frozen: BatchPlan, access: dict) -> list[StageRow]:
         rows.append(row("Evidence gate", "evidence"))
     if settings.reconcile_calls_model and "reconcile" in frozen.outputs:
         rows.append(row("Reconcile (near-leaf)", "reconcile"))
+    if grouper is not None:
+        rows.append(StageRow("Group resolution", FAMILIES.get(grouper.engine, grouper.engine), grouper.model,
+                             grouper.effort))
     return rows
 
 
@@ -130,8 +137,11 @@ def plan_units(frozen: BatchPlan) -> list[PlanUnit]:
     return rows
 
 
-def plan_panel(frozen: BatchPlan, view: BatchView) -> dict:
-    """Everything the frozen plan panel and the approval dialog show."""
+def plan_panel(frozen: BatchPlan, view: BatchView, grouper: ModelSettings | None = None) -> dict:
+    """Everything the frozen plan panel and the approval dialog show.
+
+    `grouper` is the group resolution settings when the plan uses group notes.
+    """
     sources = frozen.manifest.sources
     grouped = [unit for unit in frozen.units if len(unit.source_ids) > 1]
     grouped_documents = sum(len(unit.source_ids) for unit in grouped)
@@ -161,7 +171,9 @@ def plan_panel(frozen: BatchPlan, view: BatchView) -> dict:
         "scope_detail": scope_detail, "source_csv": frozen.manifest.source_csv.path.name,
         "rows": len(sources), "files_detail": files_detail, "grouping": grouping, "companion_groups": len(grouped),
         "outputs": outputs_label(frozen.outputs), "proposed_call_limit": frozen.proposed_call_limit,
-        "reconcile_call_allowance": frozen.reconcile_call_allowance, "stages": stage_rows(frozen, access),
+        "reconcile_call_allowance": frozen.reconcile_call_allowance, "stages": stage_rows(frozen, access, grouper),
+        "differs": model_choice.batch_differs(frozen, grouper), "differs_line": model_choice.DIFFERS,
+        "families": model_choice.plan_families(frozen.stage_engines),
         "access_line": access_line(access), "plan_units": plan_units(frozen),
         "claude": access_label(access.get("claude")), "gpt": access_label(access.get("gpt")),
     }
