@@ -1,0 +1,86 @@
+{#- Evidence panel. Context: bid, panel (results_view.Evidence),
+    query, read_only_note, unresolved_text. Read-only: no review controls. -#}
+{% import "_macros.html" as ui %}
+<aside id="result-panel" class="panel results-panel" aria-labelledby="panel-title">
+  <div class="panel__head">
+    <div class="stack stack--xs">
+      <p class="text-body-md text-muted">{{ panel.firm }}</p>
+      <h2 id="panel-title" class="text-headline-md">{{ panel.sub_asset_class }}</h2>
+      <p class="text-body-sm text-muted">{{ panel.asset_line }}</p>
+      <div class="row gap-md results-panel__facts text-body-md tabular">
+        {{ ui.view_badge(panel.badge) }}
+        <span><span class="text-muted">Confidence</span> {{ panel.confidence | confidence }}</span>
+        <span><span class="text-muted">Basis:</span> {{ panel.basis }}</span>
+        {%- if panel.review_status != "none" %}{{ ui.review_chip(panel.review_status) }}{% endif %}
+      </div>
+    </div>
+    <form method="get" action="/batches/{{ bid }}/results" class="inline-form">
+      {%- for name, value in query.state().items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <button type="submit" class="btn btn--text btn--compact" aria-label="Close result details">{{ ui.icon("close", 20) }}</button>
+    </form>
+  </div>
+  <div class="panel__body">
+    {%- if panel.decision_line %}
+    <p class="text-body-md">{{ panel.decision_line }}</p>
+    {%- endif %}
+    {%- if panel.unresolved %}
+    <p class="text-body-md text-strong">{{ unresolved_text }}</p>
+    {%- endif %}
+
+    {%- if panel.reasoning %}
+    <section class="stack stack--xs" aria-labelledby="h-reasoning">
+      <h3 id="h-reasoning" class="section-title">Reasoning</h3>
+      <p class="text-body-md">{{ panel.reasoning }}</p>
+    </section>
+    {%- endif %}
+
+    {%- if panel.reasons %}
+    <section class="stack stack--sm" aria-labelledby="h-reasons">
+      <h3 id="h-reasons" class="section-title">Review reasons <span class="text-muted tabular">({{ panel.reasons | length | count }})</span></h3>
+      <ul class="stack stack--sm results-reasons">
+        {%- for reason in panel.reasons %}
+        <li class="results-reason">
+          <span class="results-reason__severity">{% if reason.severity == "info" %}<span class="text-body-sm text-muted">Info</span>{% else %}{{ ui.review_chip(reason.severity) }}{% endif %}</span>
+          <div class="stack stack--xs">
+            <span class="mono text-muted">{{ reason.code }}</span>
+            {%- if reason.text %}<span class="text-body-md">{{ reason.text }}</span>{% endif %}
+          </div>
+        </li>
+        {%- endfor %}
+      </ul>
+    </section>
+    {%- endif %}
+
+    <section class="stack stack--sm" aria-labelledby="h-evidence">
+      <h3 id="h-evidence" class="section-title">Evidence</h3>
+      {%- for card in panel.cards %}
+      <article class="evidence-card{% if card.superseded %} evidence-card--superseded{% endif %}">
+        <div class="evidence-card__head">
+          <span class="row gap-sm"><span class="evidence-card__label">{{ card.label }}</span>{% if card.badge %}{{ ui.view_badge(card.badge) }}{% endif %}</span>
+          <span>{{ card.head }}</span>
+        </div>
+        {%- if card.quote %}
+        <blockquote class="evidence-card__quote">"{{ card.quote }}"</blockquote>
+        {%- endif %}
+        <ul class="evidence-card__facts">
+          {%- for fact in card.facts %}<li>{{ fact }}</li>{% endfor %}
+          {%- if card.failure_code %}<li>In the failures spreadsheet as <span class="mono">{{ card.failure_code }}</span></li>{% endif %}
+        </ul>
+        {%- if card.link %}
+        <a class="evidence-card__link" href="{{ card.link.href }}" target="_blank" rel="noopener" aria-label="{{ card.link.aria_label }}">{{ "Open page" if card.link.kind == "page" else "Open document" }} {{ ui.icon("open_in_new", 16) }}</a>
+        {%- endif %}
+      </article>
+      {%- else %}
+      <p class="text-body-md text-muted">No evidence passages.</p>
+      {%- endfor %}
+    </section>
+  </div>
+  <footer class="results-panel__footer stack stack--md">
+    <dl class="dl dl--wide">
+      <dt>Result ID</dt><dd class="mono break-all">{{ panel.result_id }}</dd>
+      <dt>Version</dt><dd class="mono break-all">{{ panel.result_version }}</dd>
+    </dl>
+    <div>{{ ui.copy_button(panel.result_id, "Copy result ID") }}</div>
+    {{ ui.banner("info", read_only_note) }}
+  </footer>
+</aside>

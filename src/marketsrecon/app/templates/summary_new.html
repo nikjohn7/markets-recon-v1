@@ -1,0 +1,128 @@
+{#- Summary plan form.
+    Context: bid, view, state_line, form (outputs.PlanForm), error, rule, preview (outputs.PlanPreview|None),
+    batch_busy, existing (summary IDs), format_markdown. -#}
+{% extends "batch_base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}Plan summaries — {{ view.name }} — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/outputs.css">{% endblock %}
+{% block state_line %}{{ state_line or "" }}{% endblock %}
+{% block batch_content %}
+<a class="link row gap-xs self-start text-label-lg" href="/batches/{{ bid }}/outputs">{{ ui.icon("arrow_back") }} Outputs</a>
+{%- set allowed = view.outputs_ready and not batch_busy %}
+{%- if error %}{{ ui.error_banner(error, role="alert") }}{% endif %}
+{%- if batch_busy %}
+{{ ui.banner("info", "The batch is busy.", "Summary plans and runs wait until it is free.") }}
+{%- elif not view.outputs_ready %}
+{{ ui.banner("info", "Summaries need a finished batch.", "Plan summaries once the batch has finished and its results are ready. This batch is " ~ view.label ~ ".") }}
+{%- endif %}
+<div class="summary-form-layout">
+  <form class="card stack stack--xl" method="post" action="/batches/{{ bid }}/summaries" aria-labelledby="plan-form-title" data-summary-form>
+    {{ ui.csrf_field() }}
+    <div class="stack stack--xs">
+      <h2 class="text-headline-md" id="plan-form-title">Plan summaries</h2>
+      <p class="text-body-md text-muted">Summaries are written from this batch's reconciled results. Each summary run has its own plan, approval and call limit. The results stay available while summaries run.</p>
+    </div>
+    <div class="field">
+      <label class="label" for="summary-id">Summary ID</label>
+      <input class="input mono" id="summary-id" name="summary_id" type="text" required maxlength="63" autocomplete="off" spellcheck="false"
+             pattern="[a-z0-9][a-z0-9\-]{0,62}" value="{{ form.summary_id }}" aria-describedby="summary-id-help"
+             {%- if error and error.title == "Check the summary ID." %} aria-invalid="true"{% endif %}>
+      <p class="hint" id="summary-id-help">{{ rule }}</p>
+      {%- if existing %}
+      <p class="hint">Summary IDs in use: {% for sid in existing %}<span class="mono">{{ sid }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      {%- endif %}
+    </div>
+    <fieldset class="fieldset">
+      <legend class="legend legend--section">Run through</legend>
+      {%- set n_sources = preview.included if preview else None %}
+      {%- set n_firms = preview.firms if preview else None %}
+      {%- set choices = [
+        ("digests", "Source digests", (plural(n_sources, "source digest") ~ " (JSON). No firm pages or binder.") if preview else "Source digests (JSON). No firm pages or binder."),
+        ("firm-pages", "Firm pages", (plural(n_sources, "source digest") ~ ", then " ~ plural(n_firms, "firm page") ~ " (Markdown).") if preview else "Source digests, then firm pages (Markdown)."),
+        ("binder", "Word binder", (plural(n_sources, "source digest") ~ ", " ~ plural(n_firms, "firm page") ~ ", then 1 Word binder (.docx).") if preview else "Source digests, firm pages, then 1 Word binder (.docx)."),
+      ] %}
+      {%- for value, label, desc in choices %}
+      <label class="choice choice--block">
+        <input type="radio" name="through" value="{{ value }}" aria-describedby="through-{{ value }}-desc" data-through{% if form.through == value %} checked{% endif %}>
+        <span class="stack"><span class="text-label-lg">{{ label }}</span><span class="hint" id="through-{{ value }}-desc">{{ desc }}</span></span>
+      </label>
+      {%- endfor %}
+      <p class="hint">Stages run in order. Each choice includes the stages before it.</p>
+    </fieldset>
+    <fieldset class="fieldset" data-binder-options>
+      <legend class="legend legend--section">Word binder</legend>
+      <div class="field">
+        <label class="label" for="binder-title">Binder title</label>
+        <input class="input" id="binder-title" name="title" type="text" maxlength="200" value="{{ form.title }}" aria-describedby="binder-title-help"{% if form.through != "binder" %} disabled{% endif %}>
+      </div>
+      <p class="hint" id="binder-title-help">Optional. The binder formats Markdown (bullets, subheadings, code). Used only when Run through is Word binder; otherwise the title is turned off.</p>
+    </fieldset>
+    <fieldset class="fieldset">
+      <legend class="legend legend--section">Model access</legend>
+      <fieldset class="fieldset choice-row">
+        <legend class="legend">Claude</legend>
+        <label class="choice"><input type="radio" name="claude_access" value="subscription"{% if form.claude_access != "api" %} checked{% endif %}> Subscription</label>
+        <label class="choice"><input type="radio" name="claude_access" value="api"{% if form.claude_access == "api" %} checked{% endif %}> API</label>
+      </fieldset>
+      <p class="text-body-md">GPT: not used by summaries.</p>
+      <p class="hint">Claude steps: source digests and firm pages. API mode reads <span class="mono">ANTHROPIC_API_KEY</span> from the server's environment. Keys are never shown or stored.</p>
+    </fieldset>
+    <p class="hint">Workers are chosen when you approve and start the run (default 3).</p>
+    <div class="row gap-md wrap">
+      <button type="submit" class="btn btn--primary"{% if not allowed %} disabled aria-describedby="build-reason"{% endif %}>Build summary plan</button>
+      {%- if not allowed %}
+      <p class="disabled-reason" id="build-reason">{{ "Available when the batch is free." if batch_busy else "Available when the batch has finished." }}</p>
+      {%- else %}
+      <p class="hint">Building the plan makes no model calls.</p>
+      {%- endif %}
+    </div>
+  </form>
+  <aside class="stack stack--lg" aria-label="Sources and stages">
+    <div class="card card--tight stack stack--sm">
+      <h3 class="text-headline-sm">Sources</h3>
+      {%- if preview %}
+      <p class="text-body-md">{{ preview.included | count }} of {{ plural(preview.total, "source") }} included.</p>
+      {%- if preview.excluded %}
+      <dl class="dl dl--stacked">
+        <dt>Excluded</dt>
+        <dd>{% for item in preview.excluded %}{{ item }}{% if not loop.last %}; {% endif %}{% endfor %}. No document: ingest failed.</dd>
+      </dl>
+      {%- endif %}
+      {%- else %}
+      <p class="text-body-md text-muted">{{ DASH }}</p>
+      {%- endif %}
+    </div>
+    <div class="card card--tight stack stack--sm">
+      <h3 class="text-headline-sm">Expected outputs</h3>
+      <dl class="dl dl--wide tabular">
+        <dt>Source digests</dt><dd>{{ preview.included | count if preview else DASH }}</dd>
+        <dt>Firm pages</dt><dd>{{ preview.firms | count if preview else DASH }}</dd>
+        <dt>Word binder</dt><dd>1</dd>
+      </dl>
+      {%- if preview %}
+      <p class="hint">Proposed call limit: {{ preview.limits["digests"] | count }} (Source digests), {{ preview.limits["firm-pages"] | count }} (Firm pages or Word binder). The limit lets every digest and firm page run twice, with repairs.</p>
+      {%- endif %}
+    </div>
+    <div class="card card--tight stack stack--sm">
+      <h3 class="text-headline-sm">Stage models</h3>
+      <p class="hint">Production defaults, frozen in the summary plan.</p>
+      {%- if preview %}
+      <div class="table-wrap">
+        <table class="table">
+          <caption class="sr-only">Summary stage models</caption>
+          <thead><tr><th scope="col">Stage</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+          <tbody>
+            {%- for stage, family, model, effort in preview.models %}
+            <tr><th scope="row">{{ stage }}</th><td>{{ family }}</td><td class="mono">{{ model }}</td><td>{{ effort }}</td></tr>
+            {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+      {%- else %}
+      <p class="text-body-md text-muted">{{ DASH }}</p>
+      {%- endif %}
+    </div>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/outputs.js"></script>{% endblock %}

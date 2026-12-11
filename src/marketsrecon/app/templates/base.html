@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Markets Recon{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <div class="row gap-2xl">
+        <a class="topbar__brand" href="/">Markets Recon</a>
+        <nav class="topbar__nav" aria-label="Primary">
+          <a class="topbar__link" href="/"{% if nav == "batches" %} aria-current="page"{% endif %}>Batches</a>
+        </nav>
+      </div>
+      <a class="btn btn--secondary" href="/batches/new">New batch</a>
+    </div>
+  </header>
+  {% block band %}{% endblock %}
+  <main id="main" class="{% block main_class %}page{% endblock %}">
+    {% block content %}{% endblock %}
+  </main>
+  <script src="/static/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

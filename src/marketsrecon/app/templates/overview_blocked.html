@@ -1,0 +1,21 @@
+{#- Overview of a batch whose status cannot be read.
+    Context: bid, record (registry record), error (AppError), new_plan (offer "New batch"). -#}
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% set nav = "batches" %}
+{% block title %}{{ record.name }} — Markets Recon{% endblock %}
+{% block band %}
+<div class="band">
+  <div class="band__inner">
+    {% set meta = ["Created " ~ (record.created_at | date)] %}
+    {% if record.frozen_at %}{% set meta = meta + ["Plan frozen " ~ (record.frozen_at | datetime)] %}{% endif %}
+    {% call ui.page_header(record.name, meta=meta) %}{% if new_plan %}<a class="btn btn--secondary" href="/batches/new">New batch</a>{% endif %}{% endcall %}
+    {{ ui.batch_tabs(bid, "overview", 0) }}
+  </div>
+</div>
+{% endblock %}
+{% block content %}
+<div class="stack stack--lg">
+  {{ ui.error_banner(error) }}
+</div>
+{% endblock %}

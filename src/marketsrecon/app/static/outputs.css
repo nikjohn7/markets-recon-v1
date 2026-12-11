@@ -1,0 +1,39 @@
+/* Outputs and summary pages. Builds on app.css tokens. */
+
+.outputs-file { white-space: nowrap; }
+.outputs-action { align-items: flex-end; }
+.outputs-run { gap: var(--space-lg); }
+
+/* Summary plan form: form on the left, sources and stages on the right. */
+.summary-form-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: var(--space-xl); align-items: start; }
+.choice--block { display: flex; align-items: flex-start; gap: var(--space-sm); }
+.choice--block input { margin-top: 2px; }
+
+/* Frozen summary plan: facts on the left, proposed call limit on the right. */
+.summary-plan { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--space-xl); align-items: start; }
+.summary-plan__limit {
+  padding: var(--space-lg); border: 1px solid var(--outline-variant); border-radius: var(--radius);
+  background: var(--surface-container-low);
+}
+
+/* Stage progress rows: name, bar, count, chip. */
+.summary-stages { display: flex; flex-direction: column; gap: var(--space-md); margin: 0; padding: 0; list-style: none; }
+.summary-stages__item {
+  display: grid; grid-template-columns: 140px minmax(0, 1fr) 96px 112px; align-items: center; gap: var(--space-md);
+  font-size: 13px; line-height: 18px;
+}
+.summary-stages__name { font-weight: 500; color: var(--on-surface); }
+.summary-stages__count { text-align: right; color: var(--on-surface-variant); }
+
+/* Resume block. */
+.summary-resume {
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-lg);
+  padding-top: var(--space-lg); border-top: 1px solid var(--outline-variant);
+}
+.summary-workers { width: 96px; }
+
+@media (max-width: 960px) {
+  .summary-form-layout, .summary-plan { grid-template-columns: minmax(0, 1fr); }
+  .summary-stages__item { grid-template-columns: 120px minmax(0, 1fr) 80px; }
+  .summary-stages__item > :last-child { grid-column: 1 / -1; }
+}

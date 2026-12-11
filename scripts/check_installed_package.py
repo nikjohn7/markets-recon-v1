@@ -11,7 +11,7 @@ from marketsrecon.resources import PACKAGE_ROOT
 from marketsrecon.taxonomy import load_taxonomy
 
 
-MODULES = ("batch_cli", "run", "reconcile", "export", "pagecheck", "pdfinventory", "preflight", "summarize")
+MODULES = ("app", "batch_cli", "run", "reconcile", "export", "pagecheck", "pdfinventory", "preflight", "summarize")
 DEFERRED = ("eval", "crosscheck", "scout", "datefill")
 
 

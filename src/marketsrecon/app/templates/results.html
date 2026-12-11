@@ -1,0 +1,191 @@
+{#- Results. Context: bid, view, query (results_view.Query), page (ResultsPage or None),
+    panel (Evidence or None), error, ready, exports_ready, header_line, page_numbers. -#}
+{% extends "batch_base.html" %}
+{% block title %}Results · {{ view.name }} — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/results.css">{% endblock %}
+{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries/new">Plan summaries</a>{% endif %}{% endblock %}
+{% block state_line %}{{ header_line or "" }}{% endblock %}
+
+{%- macro hidden_state(state) -%}
+{%- for name, value in state.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor -%}
+{%- endmacro -%}
+
+{%- macro results_href(state) -%}
+/batches/{{ bid }}/results{% if state %}?{{ state | urlencode }}{% endif %}
+{%- endmacro -%}
+
+{% block batch_content %}
+<div class="stack stack--lg results-page">
+  {%- if error %}{{ ui.error_banner(error) }}{% endif %}
+
+  {%- if not ready and not error %}
+  {{ ui.banner("info", "Results appear after reconciliation.",
+               (view.units_done | count) ~ " of " ~ (view.units | count) ~ " units done." if view.units else None) }}
+  {%- endif %}
+
+  <div class="row row--between gap-md results-toolbar">
+    <form method="get" action="/batches/{{ bid }}/results" class="inline-form">
+      {{ hidden_state(query.state(filter=None, page=None)) }}
+      {%- if panel %}<input type="hidden" name="result" value="{{ panel.result_id }}">{% endif %}
+      <div class="segmented" role="group" aria-label="Filter results">
+        {%- for name, label in (("all", "All"), ("review", "Needs review"), ("conflicts", "Conflicts"), ("uncertain", "Uncertain")) %}
+        <button type="submit" name="filter" value="{{ name }}" class="segmented__btn" aria-pressed="{{ 'true' if query.filter == name else 'false' }}"{% if not ready %} disabled{% endif %}>{{ label }} {{ page.counts[name] | count if page else DASH }}</button>
+        {%- endfor %}
+      </div>
+    </form>
+    {%- if exports_ready %}
+    <div class="row gap-sm">
+      <a class="btn btn--secondary" href="/batches/{{ bid }}/downloads/results.xlsx">{{ ui.icon("download") }}Download results (XLSX)</a>
+      <a class="btn btn--text" href="/batches/{{ bid }}/downloads/results.csv" aria-label="Download results (CSV)">CSV</a>
+    </div>
+    {%- endif %}
+  </div>
+
+  {%- if ready %}
+  {%- if not panel %}
+  {{ ui.banner("info", read_only_note) }}
+  {%- endif %}
+  {%- if view.failed_documents %}
+  <p class="text-body-md text-muted">{{ plural(view.failed_documents, "document") }} failed and {{ "is" if view.failed_documents == 1 else "are" }} not in these results.</p>
+  {%- endif %}
+
+  <form method="get" action="/batches/{{ bid }}/results" class="results-filters" data-results-filters>
+    {{ hidden_state(query.state(firm=None, asset=None, view=None, review=None, reason=None, band=None, basis=None, origin=None, q=None, page=None)) }}
+    {%- if panel %}<input type="hidden" name="result" value="{{ panel.result_id }}">{% endif %}
+    <label for="f-firm" class="sr-only">Firm</label>
+    <select id="f-firm" name="firm" class="select results-filters__select">
+      <option value="">Firm: All</option>
+      {%- for firm in page.firms %}<option value="{{ firm }}"{% if firm == query.firm %} selected{% endif %}>{{ firm }}</option>{% endfor %}
+    </select>
+    <label for="f-asset" class="sr-only">Asset class</label>
+    <select id="f-asset" name="asset" class="select results-filters__select">
+      <option value="">Asset class: All</option>
+      {%- for asset in page.asset_classes %}<option value="{{ asset }}"{% if asset == query.asset %} selected{% endif %}>{{ asset }}</option>{% endfor %}
+    </select>
+    <label for="f-view" class="sr-only">View</label>
+    <select id="f-view" name="view" class="select results-filters__select">
+      <option value="">View: All</option>
+      {%- for item in views %}<option value="{{ item }}"{% if item == query.view %} selected{% endif %}>{{ view_word(item) }}</option>{% endfor %}
+    </select>
+    <label for="f-review" class="sr-only">Review</label>
+    <select id="f-review" name="review" class="select results-filters__select">
+      <option value="">Review: All</option>
+      <option value="strong_review"{% if query.review == "strong_review" %} selected{% endif %}>Strong review</option>
+      <option value="review"{% if query.review == "review" %} selected{% endif %}>Review</option>
+    </select>
+    {%- if not panel %}
+    <label for="f-reason" class="sr-only">Review reason</label>
+    <select id="f-reason" name="reason" class="select results-filters__select">
+      <option value="">Review reason: All</option>
+      {%- for code in page.reasons %}<option value="{{ code }}"{% if code == query.reason %} selected{% endif %}>{{ code }}</option>{% endfor %}
+    </select>
+    <label for="f-band" class="sr-only">Confidence band</label>
+    <select id="f-band" name="band" class="select results-filters__select">
+      <option value="">Confidence: All</option>
+      {%- for band in bands %}<option value="{{ band }}"{% if band == query.band %} selected{% endif %}>{{ band }}</option>{% endfor %}
+    </select>
+    <label for="f-basis" class="sr-only">Basis</label>
+    <select id="f-basis" name="basis" class="select results-filters__select">
+      <option value="">Basis: All</option>
+      {%- for key, label in basis_labels.items() %}<option value="{{ key }}"{% if key == query.basis %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    <label for="f-origin" class="sr-only">Evidence origin</label>
+    <select id="f-origin" name="origin" class="select results-filters__select">
+      <option value="">Evidence: All</option>
+      {%- for key, label in origin_labels.items() %}<option value="{{ key }}"{% if key == query.origin %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+    {%- else %}
+    {%- for name in ("reason", "band", "basis", "origin") %}{% if query[name] %}<input type="hidden" name="{{ name }}" value="{{ query[name] }}">{% endif %}{% endfor %}
+    {%- endif %}
+    <label for="results-search" class="sr-only">Search results by firm, asset or quote</label>
+    <input id="results-search" name="q" type="search" class="search" placeholder="Search" value="{{ query.q }}" maxlength="200">
+  </form>
+
+  {#- Firm buttons submit this form, so opening a result keeps the filters, search, sort and page. -#}
+  <form id="open-result" method="get" action="/batches/{{ bid }}/results" hidden>{{ hidden_state(query.state()) }}</form>
+
+  <div class="{{ 'split' if panel else '' }}">
+    <div class="{{ 'split__main' if panel else '' }} stack stack--md">
+      {%- if page.matched == 0 %}
+      <div class="table-wrap">
+        <div class="empty stack stack--md results-empty">
+          {%- if page.total == 0 %}
+          <p>This batch has no results.</p>
+          {%- else %}
+          <p>No results match these filters.</p>
+          <div><a class="btn btn--secondary" href="{{ results_href({}) }}">Clear filters</a></div>
+          {%- endif %}
+        </div>
+      </div>
+      {%- else %}
+      <div class="table-wrap">
+        <div class="table-scroll">
+          <table class="table table--top results-table{% if panel %} results-table--compact{% endif %}">
+            <caption class="sr-only">Results{% if not panel %}, sorted by {{ {"firm": "firm", "asset": "sub-asset class", "view": "view", "confidence": "confidence", "basis": "basis", "review": "review"}[query.sort] }}{% endif %}, {{ page.first | count }} to {{ page.last | count }} of {{ page.matched | count }}</caption>
+            <thead>
+              <tr>
+                {%- set columns = (("firm", "Firm"), ("asset", "Sub-asset class"), ("view", "View")) + ((("confidence", "Confidence"), ("basis", "Basis")) if not panel else ()) + (("review", "Review"),) %}
+                {%- for key, label in columns %}
+                {%- set active = query.sort == key %}
+                <th scope="col"{% if key == "confidence" %} class="num"{% endif %}{% if active %} aria-sort="{{ 'descending' if query.descending else 'ascending' }}"{% endif %}>
+                  <a class="results-sort" href="{{ results_href(query.state(sort=(('' if query.descending else '-') ~ key) if active else key, page=None, result=panel.result_id if panel else None)) }}">{{ label }}{% if active %}{{ ui.icon("expand_less" if not query.descending else "expand_more", 14) }}{% endif %}</a>
+                </th>
+                {%- endfor %}
+                {%- if not panel %}<th scope="col">Evidence</th>{% endif %}
+              </tr>
+            </thead>
+            <tbody>
+              {%- for row in page.rows %}
+              {%- set selected = panel and panel.result_id == row.result_id %}
+              <tr{% if selected %} class="is-selected"{% endif %}>
+                <td>
+                  <button type="submit" form="open-result" name="result" value="{{ row.result_id }}" class="row-button" aria-controls="result-panel" aria-expanded="{{ 'true' if selected else 'false' }}">{{ row.firm }}<span class="sr-only">, {{ row.sub_asset_class }}: show details</span></button>
+                </td>
+                <td><div>{{ row.sub_asset_class }}</div><div class="text-body-sm text-muted">{{ row.asset_class }}</div></td>
+                <td>{{ ui.view_badge(row.badge) }}</td>
+                {%- if not panel %}
+                <td class="num">{{ row.confidence | confidence }}</td>
+                <td>{{ row.basis }}</td>
+                {%- endif %}
+                <td>{{ ui.review_chip(row.review_status) }}</td>
+                {%- if not panel %}
+                <td class="results-evidence">
+                  {%- if row.quote %}<div class="truncate results-evidence__quote">"{{ row.quote }}"</div>{% endif %}
+                  <div class="text-body-sm text-muted results-evidence__meta">
+                    <span>{{ row.document_title | dash }}</span>
+                    {%- if row.link and row.link.kind == "page" %}<span aria-hidden="true"> · </span><a class="link" href="{{ row.link.href }}" target="_blank" rel="noopener" aria-label="{{ row.link.aria_label }}">{{ row.link.label }} {{ ui.icon("open_in_new", 14) }}</a>
+                    {%- elif row.place %}<span aria-hidden="true"> · </span><span>{{ row.place }}</span>
+                    {%- endif %}
+                    {%- for hint in row.hints %}<span aria-hidden="true"> · </span><span>{{ hint }}</span>{% endfor %}
+                  </div>
+                </td>
+                {%- endif %}
+              </tr>
+              {%- endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-footer">
+          <span>Showing {{ page.first | count }}–{{ page.last | count }} of {{ page.matched | count }}</span>
+          {%- if page.pages > 1 %}
+          <nav aria-label="Results pages" class="row gap-xs results-pager">
+            {%- if page.page > 1 %}<a class="btn btn--secondary btn--compact" href="{{ results_href(query.state(page=page.page - 1, result=panel.result_id if panel else None)) }}">Previous</a>{% else %}<span class="btn btn--secondary btn--compact disabled" aria-disabled="true">Previous</span>{% endif %}
+            {%- for number in page_numbers %}
+            {%- if number is none %}<span aria-hidden="true">…</span>
+            {%- else %}<a class="btn btn--text btn--compact"{% if number == page.page %} aria-current="page"{% endif %}{% if number == page.pages and number != 1 %} aria-label="Page {{ number }}, last"{% endif %} href="{{ results_href(query.state(page=number, result=panel.result_id if panel else None)) }}">{{ number | count }}</a>{% endif %}
+            {%- endfor %}
+            {%- if page.page < page.pages %}<a class="btn btn--secondary btn--compact" href="{{ results_href(query.state(page=page.page + 1, result=panel.result_id if panel else None)) }}">Next</a>{% else %}<span class="btn btn--secondary btn--compact disabled" aria-disabled="true">Next</span>{% endif %}
+          </nav>
+          {%- endif %}
+        </div>
+      </div>
+      {%- endif %}
+    </div>
+    {%- if panel %}
+    {% include "results_panel.html" %}
+    {%- endif %}
+  </div>
+  {%- endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script src="/static/results.js"></script>{% endblock %}

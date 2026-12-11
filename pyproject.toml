@@ -26,11 +26,12 @@ dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["marketsrecon"]
+include = ["marketsrecon", "marketsrecon.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
 marketsrecon = ["prompts/*.md", "taxonomy/*.csv", "results_schema.json"]
+"marketsrecon.app" = ["templates/*.html", "static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]

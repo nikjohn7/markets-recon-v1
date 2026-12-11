@@ -1,0 +1,18 @@
+{#- Layout for every batch screen: header band with the batch header and tabs.
+    Context: bid, view (service.BatchView), active_tab (overview | results | failures | outputs).
+    Blocks: header_actions (buttons at the right of the header), state_line (override the
+    line under the header), batch_content (the page body). -#}
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% set nav = "batches" %}
+{% block title %}{{ view.name }} — Markets Recon{% endblock %}
+{% block band %}
+<div class="band">
+  <div class="band__inner">
+    {% call ui.batch_header(view, line=self.state_line() | trim or None, live=header_live | default(false), line_id="state-line") %}{% block header_actions %}{% endblock %}{% endcall %}
+    {{ ui.batch_tabs(bid, active_tab, view.failed_documents) }}
+  </div>
+</div>
+{% endblock %}
+{% block state_line %}{% endblock %}
+{% block content %}{% block batch_content %}{% endblock %}{% endblock %}

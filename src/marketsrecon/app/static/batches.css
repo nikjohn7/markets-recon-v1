@@ -1,0 +1,50 @@
+/* Batches home, new batch and group notes pages. Tokens come from app.css. */
+
+/* Home */
+.home-table td { white-space: normal; }
+.home-cell-text { min-width: 0; max-width: 320px; }
+.home-line { display: block; max-width: 320px; }
+.home-progress { min-width: 200px; }
+.home-progress .progress { width: 96px; flex-shrink: 0; }
+.home-row--muted td, .home-row--muted a { color: var(--on-surface-variant); }
+.home-status-message { color: var(--on-surface-variant); }
+.home-empty { align-items: center; }
+
+/* New batch and setup */
+.setup-grid { align-items: start; }
+.setup-name { max-width: 560px; }
+.setup-actions { display: flex; align-items: center; gap: var(--space-md); }
+.setup-file {
+  padding: var(--space-md); border: 1px solid var(--outline-variant); border-radius: var(--radius);
+  background: var(--surface);
+}
+.setup-notes {
+  padding: var(--space-lg); border-radius: var(--radius); background: var(--surface-container-low);
+  border: 1px solid var(--outline-variant);
+}
+.setup-access { gap: var(--space-md); }
+.file-label { cursor: pointer; }
+input[type="file"].sr-only:focus-visible + label, input[type="file"].sr-only:focus + label { box-shadow: var(--ring); }
+.file-input { font-size: 13px; line-height: 18px; }
+
+/* Validation issues */
+.issue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-sm); }
+.issue {
+  display: flex; align-items: flex-start; gap: var(--space-sm); padding: var(--space-md);
+  border: 1px solid var(--outline-variant); border-radius: var(--radius); font-size: 13px; line-height: 18px;
+}
+.issue__icon { display: inline-flex; flex-shrink: 0; }
+.issue--blocking .issue__icon, .issue--blocking .issue__prefix { color: var(--error); }
+.issue--warning .issue__icon, .issue--warning .issue__prefix { color: var(--review-amber); }
+.issue__prefix { font-weight: 600; }
+.issue__more { margin: var(--space-xs) 0 0; padding-left: var(--space-lg); }
+
+/* Group notes */
+.notes-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-lg); }
+.notes-quote {
+  margin: 0; padding: var(--space-sm) var(--space-md); border-left: 3px solid var(--outline);
+  background: var(--surface-container-low); font-size: 13px; line-height: 18px;
+}
+.notes-lines, .notes-docs { margin: var(--space-xs) 0 0; padding-left: var(--space-lg); }
+.notes-docs { margin: 0; }
+.notes-request { align-items: start; }

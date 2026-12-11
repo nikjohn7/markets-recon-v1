@@ -1,0 +1,229 @@
+{#- Shared page components. Import with:
+    {% import "_macros.html" as ui %}
+  Every value is autoescaped; never pass data through |safe. -#}
+
+{#- Inline icons (24x24 grid, stroke in currentColor). Decorative: aria-hidden. -#}
+{% macro icon(name, size=16) -%}
+<svg class="icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+{%- if name == "info" -%}
+<circle cx="12" cy="12" r="9"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="7.75" r="0.6" fill="currentColor"/>
+{%- elif name == "warning" -%}
+<path d="M12 3.5 21.5 20h-19z"/><line x1="12" y1="10" x2="12" y2="14"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/>
+{%- elif name == "error" -%}
+<circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><circle cx="12" cy="16.25" r="0.6" fill="currentColor"/>
+{%- elif name == "open_in_new" -%}
+<path d="M14 4h6v6"/><line x1="20" y1="4" x2="11" y2="13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>
+{%- elif name == "download" -%}
+<line x1="12" y1="4" x2="12" y2="15"/><polyline points="7 10 12 15 17 10"/><line x1="5" y1="20" x2="19" y2="20"/>
+{%- elif name == "upload" -%}
+<line x1="12" y1="15" x2="12" y2="4"/><polyline points="7 9 12 4 17 9"/><line x1="5" y1="20" x2="19" y2="20"/>
+{%- elif name == "close" -%}
+<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+{%- elif name == "content_copy" -%}
+<rect x="9" y="9" width="11" height="11" rx="1"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+{%- elif name == "check" -%}
+<polyline points="5 12.5 10 17.5 19 7"/>
+{%- elif name == "add" -%}
+<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+{%- elif name == "search" -%}
+<circle cx="11" cy="11" r="6.5"/><line x1="16" y1="16" x2="20.5" y2="20.5"/>
+{%- elif name == "expand_more" -%}
+<polyline points="6 9 12 15 18 9"/>
+{%- elif name == "expand_less" -%}
+<polyline points="6 15 12 9 18 15"/>
+{%- elif name == "chevron_right" -%}
+<polyline points="9 6 15 12 9 18"/>
+{%- elif name == "chevron_left" -%}
+<polyline points="15 6 9 12 15 18"/>
+{%- elif name == "arrow_back" -%}
+<line x1="20" y1="12" x2="4" y2="12"/><polyline points="10 6 4 12 10 18"/>
+{%- elif name == "description" -%}
+<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><polyline points="14 3 14 8 19 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="15" y2="17"/>
+{%- elif name == "folder" -%}
+<path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>
+{%- endif -%}
+</svg>
+{%- endmacro %}
+
+{#- Status chip: dot + text. colour: running | neutral | failed | finished | attention. -#}
+{% macro chip(label, colour="neutral") -%}
+<span class="chip chip--{{ colour }}"><span class="chip__dot" aria-hidden="true"></span><span>{{ label }}</span></span>
+{%- endmacro %}
+
+{#- Banner. kind: info | warning | error. role: None (page state on load),
+    "alert" (error after an action) or "status" (other banner after an action).
+    Optional action at the right: {% call ui.banner(...) %}<button ...>{% endcall %} -#}
+{% macro banner(kind, title, detail=None, role=None, note=None) -%}
+<div class="banner banner--{{ kind }}"{% if role %} role="{{ role }}"{% endif %}>
+  <span class="banner__icon">{{ icon(kind, 20) }}</span>
+  <div class="banner__body">
+    <p class="banner__title">{{ title }}</p>
+    {%- if detail %}<p>{{ detail }}</p>{% endif %}
+    {%- if note %}<p>{{ note }}</p>{% endif %}
+  </div>
+  {%- if caller is defined %}<div class="banner__action">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Banner for an AppError (kind, title, message, banner). -#}
+{% macro error_banner(error, role=None) -%}
+{{ banner(error.banner, error.title, error.message, role=role,
+          note="Keys are read from the server's environment. They are never shown or stored." if error.kind == "missing_key" else None) }}
+{%- endmacro %}
+
+{#- Page header. meta: list of strings or ("Job ", "7c3e91a0") pairs, the second part
+    in monospace, joined with " · ". line: the state line. live: make the line the polite live region.
+    Actions: {% call ui.page_header(...) %}<button ...>{% endcall %} -#}
+{% macro page_header(title, chip_label=None, chip_colour="neutral", meta=None, line=None, live=False, line_id=None) -%}
+<div class="page-header">
+  <div class="page-header__text">
+    <div class="page-header__title-row">
+      <h1 class="page-header__title">{{ title }}</h1>
+      {%- if chip_label %}{{ chip(chip_label, chip_colour) }}{% endif %}
+    </div>
+    {%- if meta %}
+    <p class="page-header__meta tabular">
+      {%- for item in meta -%}
+        {%- if not loop.first %} · {% endif -%}
+        {%- if item is string %}{{ item }}{% else %}{{ item[0] }}<span class="mono">{{ item[1] }}</span>{% endif -%}
+      {%- endfor -%}
+    </p>
+    {%- endif %}
+    {%- if line %}
+    <p class="page-header__line tabular"{% if line_id %} id="{{ line_id }}"{% endif %}{% if live %} aria-live="polite"{% endif %}>{{ line }}</p>
+    {%- endif %}
+  </div>
+  {%- if caller is defined %}<div class="page-header__actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Header meta for a batch from a service.BatchView. -#}
+{% macro batch_meta(view) -%}
+{%- set items = [] -%}
+{%- if view.units %}{% set _ = items.append(plural(view.units, "unit") ~ " (" ~ plural(view.documents, "document") ~ ")") %}{% endif -%}
+{%- if view.job_id %}{% set _ = items.append(("Job ", view.job_id | short_job)) %}{% endif -%}
+{#- Before approval the state line carries "Plan frozen …", so the meta line leaves it out. -#}
+{%- if view.frozen_at and view.approved_at %}{% set _ = items.append("Plan frozen " ~ (view.frozen_at | datetime)) %}{% elif not view.frozen_at %}{% set _ = items.append("Created " ~ (view.created_at | date)) %}{% endif -%}
+{%- if view.approved_at %}{% set _ = items.append("Approved " ~ (view.approved_at | datetime)) %}{% endif -%}
+{%- for item in items -%}
+  {%- if not loop.first %} · {% endif -%}
+  {%- if item is string %}{{ item }}{% else %}{{ item[0] }}<span class="mono">{{ item[1] }}</span>{% endif -%}
+{%- endfor -%}
+{%- endmacro %}
+
+{#- Full batch page header from a service.BatchView, with optional actions via call. -#}
+{% macro batch_header(view, line=None, live=False, line_id=None) -%}
+{%- set state_line = line if line is not none else view.line -%}
+<div class="page-header">
+  <div class="page-header__text">
+    <div class="page-header__title-row">
+      <h1 class="page-header__title">{{ view.name }}</h1>
+      {{ chip(view.label, view.colour) }}
+    </div>
+    <p class="page-header__meta tabular">{{ batch_meta(view) }}</p>
+    {%- if state_line %}
+    <p class="page-header__line tabular"{% if line_id %} id="{{ line_id }}"{% endif %}{% if live %} aria-live="polite"{% endif %}>{{ state_line }}</p>
+    {%- endif %}
+  </div>
+  {%- if caller is defined %}<div class="page-header__actions">{{ caller() }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Batch tabs. active: overview | results | failures | outputs. -#}
+{% macro batch_tabs(bid, active, failed_documents=0) -%}
+<nav class="tabs" aria-label="Batch">
+  <a class="tab" href="/batches/{{ bid }}"{% if active == "overview" %} aria-current="page"{% endif %}>Overview</a>
+  <a class="tab" href="/batches/{{ bid }}/results"{% if active == "results" %} aria-current="page"{% endif %}>Results</a>
+  <a class="tab" href="/batches/{{ bid }}/failures"{% if active == "failures" %} aria-current="page"{% endif %}>Failures
+    {%- if failed_documents %}
+    <span class="count-badge tabular" aria-hidden="true">{{ failed_documents | count }}</span>
+    <span class="sr-only">({{ plural(failed_documents, "document") }} failed)</span>
+    {%- endif %}</a>
+  <a class="tab" href="/batches/{{ bid }}/outputs"{% if active == "outputs" %} aria-current="page"{% endif %}>Outputs</a>
+</nav>
+{%- endmacro %}
+
+{#- Progress bar. hidden=True when visible text next to it says the same thing. -#}
+{% macro progress_bar(done, total, label="Units done", hidden=True, id=None) -%}
+{%- set percent = (100.0 * done / total) if total else 0 -%}
+{%- if hidden %}
+<div class="progress" aria-hidden="true"{% if id %} id="{{ id }}"{% endif %}><div class="progress__fill" style="width: {{ '%.1f' | format(percent) }}%"></div></div>
+{%- else %}
+<div class="progress" role="progressbar" aria-label="{{ label }}" aria-valuemin="0" aria-valuemax="{{ total }}" aria-valuenow="{{ done }}" aria-valuetext="{{ done | count }} of {{ total | count }} units done"{% if id %} id="{{ id }}"{% endif %}><div class="progress__fill" style="width: {{ '%.1f' | format(percent) }}%"></div></div>
+{%- endif %}
+{%- endmacro %}
+
+{#- Model access after freeze. access: batch_plan.access_in_use(...) dict. -#}
+{% macro model_access_readonly(access, summary=False) -%}
+<dl class="dl">
+  <dt>Claude</dt><dd>{{ access.claude | access }}</dd>
+  {%- if summary %}
+  <dt>GPT</dt><dd>Not used by summaries.</dd>
+  {%- else %}
+  <dt>GPT</dt><dd>{{ access.gpt | access }}{% if access.gpt == "api" and access.gpt_base_url %} · <span class="mono">{{ access.gpt_base_url }}</span>{% endif %}</dd>
+  {%- endif %}
+</dl>
+<p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+{%- endmacro %}
+
+{#- Dialog shell on a native <dialog>. Open it with a button carrying
+    data-dialog-open="ID"; close with data-dialog-close. The call block supplies
+    <div class="dialog__body">…</div> and <div class="dialog__actions">…</div>
+    (or a <form> holding both). -#}
+{% macro dialog(id, title, description=None) -%}
+<dialog class="dialog" id="{{ id }}" aria-labelledby="{{ id }}-title"{% if description %} aria-describedby="{{ id }}-desc"{% endif %}>
+  <div class="dialog__head">
+    <h2 class="dialog__title" id="{{ id }}-title">{{ title }}</h2>
+    {%- if description %}<p class="dialog__desc tabular" id="{{ id }}-desc">{{ description }}</p>{% endif %}
+  </div>
+  {{ caller() if caller is defined else "" }}
+</dialog>
+{%- endmacro %}
+
+{#- View badge: letter badge then the view word. view: O | N | U | ?. -#}
+{% macro view_badge(view) -%}
+{%- set key = {"O": "o", "N": "n", "U": "u"}.get(view, "x") -%}
+<span class="view-badge"><span class="view-badge__letter view-badge__letter--{{ key }}" aria-hidden="true">{{ view if view in ("O", "N", "U") else "?" }}</span><span>{{ view | view_label }}</span></span>
+{%- endmacro %}
+
+{#- Review chip. status: none | review | strong_review. -#}
+{% macro review_chip(status) -%}
+{%- if status == "strong_review" -%}
+<span class="review-chip review-chip--strong">Strong review</span>
+{%- elif status == "review" -%}
+<span class="review-chip">Review</span>
+{%- else -%}
+<span class="text-muted">—</span>
+{%- endif -%}
+{%- endmacro %}
+
+{#- Stepper. stages: list of (name, chip_label, chip_colour); chip_label None shows "Not selected". -#}
+{% macro stepper(stages, heading="Stages", id="stages-heading") -%}
+<div class="stepper">
+  <h2 class="section-title" id="{{ id }}">{{ heading }}</h2>
+  <ol class="stepper__list" aria-labelledby="{{ id }}">
+    {%- for name, label, colour in stages %}
+    <li class="stepper__item">
+      <span class="stepper__num tabular" aria-hidden="true">{{ loop.index }}</span>
+      <span class="stepper__name">{{ name }}</span>
+      {%- if label %}{{ chip(label, colour) }}{% else %}<span class="text-body-md text-muted">Not selected</span>{% endif %}
+    </li>
+    {%- endfor %}
+  </ol>
+</div>
+{%- endmacro %}
+
+{#- Hidden form token for every POST form. -#}
+{% macro csrf_field() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{%- endmacro %}
+
+{#- A POST form that is just one button (Stop, Resume, …). -#}
+{% macro post_button(action, label, variant="secondary", extra_class="") -%}
+<form method="post" action="{{ action }}" class="inline-form">{{ csrf_field() }}<button type="submit" class="btn btn--{{ variant }} {{ extra_class }}">{{ label }}</button></form>
+{%- endmacro %}
+
+{#- Copy button: copies `text` to the clipboard. -#}
+{% macro copy_button(text, label="Copy") -%}
+<button type="button" class="btn btn--text" data-copy="{{ text }}">{{ icon("content_copy") }}<span data-copy-label>{{ label }}</span></button>
+{%- endmacro %}

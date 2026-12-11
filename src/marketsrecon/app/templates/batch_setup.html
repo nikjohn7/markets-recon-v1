@@ -1,0 +1,188 @@
+{#- Draft setup: files, validation report, outputs, model access, companion groups, Build plan.
+    Context from routes_batches._setup_context. Inputs that belong to the plan form carry form="plan-form". -#}
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% import "_batches_macros.html" as bm %}
+{% set nav = "batches" %}
+{% block title %}{{ record.name }} — New batch — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/batches.css">{% endblock %}
+{% block content %}
+<form id="plan-form" method="post" action="/batches/{{ bid }}/plan">{{ ui.csrf_field() }}</form>
+
+<div class="page-header">
+  <div class="page-header__text">
+    <h1 class="page-header__title">New batch</h1>
+    <p class="page-header__meta">Upload the source CSV and its Markdown and PDF files. Fix any blocking issues, then build the plan.</p>
+  </div>
+  <div class="page-header__actions setup-actions">
+    {%- if plan_reason %}
+    <p class="disabled-reason" id="build-plan-reason">{{ plan_reason }}</p>
+    <button class="btn btn--primary" type="submit" form="plan-form" disabled aria-describedby="build-plan-reason">Build plan</button>
+    {%- else %}
+    <button class="btn btn--primary" type="submit" form="plan-form">Build plan</button>
+    {%- endif %}
+  </div>
+</div>
+
+{%- if error %}{{ ui.error_banner(error, role="alert" if error.banner == "error" else "status") }}{% endif %}
+
+<section class="card stack stack--xl" aria-label="Batch setup">
+  <div class="grid-2 setup-grid">
+    <div class="field">
+      <label class="label" for="batch-name">Batch name</label>
+      <input class="input" id="batch-name" name="name" type="text" value="{{ record.name }}" maxlength="200" required autocomplete="off" form="plan-form">
+    </div>
+    <fieldset class="fieldset">
+      <legend class="legend">Outputs</legend>
+      <label class="choice"><input type="radio" name="outputs" value="results_and_spreadsheets" form="plan-form"{% if outputs == "results_and_spreadsheets" %} checked{% endif %}> Results and spreadsheets</label>
+      <label class="choice"><input type="radio" name="outputs" value="results_only" form="plan-form" aria-describedby="outputs-help"{% if outputs == "results_only" %} checked{% endif %}> Results only</label>
+      <p class="hint" id="outputs-help">Results only publishes the reconciled results without spreadsheets.</p>
+    </fieldset>
+  </div>
+
+  <form class="stack stack--lg" method="post" action="/batches/{{ bid }}/files" enctype="multipart/form-data" data-auto-submit>
+    {{ ui.csrf_field() }}
+    <div class="stack stack--sm">
+      <p class="label" id="source-csv-label">Source CSV</p>
+      <div class="setup-file row row--between gap-md">
+        <div class="row gap-sm">
+          <span class="text-muted">{{ ui.icon("description", 20) }}</span>
+          {%- if report.csv_present %}
+          <div class="stack">
+            <span class="mono">sources.csv</span>
+            <span class="text-body-sm text-muted tabular">{{ plural(report.csv_rows, "row") }}</span>
+          </div>
+          {%- else %}
+          <span class="text-body-md text-muted">No source CSV uploaded.</span>
+          {%- endif %}
+        </div>
+        <div>
+          <input class="sr-only" id="source-csv-input" name="files" type="file" accept=".csv" aria-labelledby="source-csv-replace source-csv-label">
+          <label class="btn btn--secondary btn--compact file-label" id="source-csv-replace" for="source-csv-input">{% if report.csv_present %}Replace{% else %}Choose file{% endif %}</label>
+        </div>
+      </div>
+      <p class="hint">Required columns: <span class="mono">firm</span>, <span class="mono">source</span>, <span class="mono">url</span>, <span class="mono">local_file</span>. Optional: <span class="mono">date</span>, <span class="mono">pdf_file</span>, <span class="mono">group</span>.</p>
+    </div>
+
+    <fieldset class="fieldset">
+      <legend class="legend">Source files</legend>
+      <div class="dropzone" data-dropzone>
+        <span aria-hidden="true">{{ ui.icon("upload", 24) }}</span>
+        <p class="text-body-md">Drop Markdown and PDF files here, or</p>
+        <input class="sr-only" id="source-files" name="files" type="file" multiple accept=".md,.markdown,.pdf,.csv">
+        <label class="btn btn--secondary dropzone__choose" for="source-files">Choose files</label>
+        <p class="text-body-sm tabular" data-file-summary aria-live="polite">Uploaded: {{ plural(report.uploaded_markdown, "Markdown file") }}, {{ plural(report.uploaded_pdfs, "PDF") }}</p>
+      </div>
+    </fieldset>
+    <div class="row row--end">
+      <button class="btn btn--secondary" type="submit" data-upload-submit>{{ ui.icon("upload") }}Upload files</button>
+    </div>
+  </form>
+</section>
+
+<section class="grid-2 setup-grid" aria-label="Model access and companion groups">
+  <fieldset class="card fieldset setup-access">
+    <legend class="legend legend--section">Model access</legend>
+    <fieldset class="choice-row">
+      <legend class="legend">Claude</legend>
+      <label class="choice"><input type="radio" name="claude_access" value="subscription" form="plan-form"{% if claude_access == "subscription" %} checked{% endif %}> Subscription</label>
+      <label class="choice"><input type="radio" name="claude_access" value="api" form="plan-form"{% if claude_access == "api" %} checked{% endif %}> API</label>
+    </fieldset>
+    <fieldset class="choice-row">
+      <legend class="legend">GPT</legend>
+      <label class="choice"><input type="radio" name="gpt_access" value="subscription" form="plan-form" data-gpt-access{% if gpt_access == "subscription" %} checked{% endif %}> Subscription</label>
+      <label class="choice"><input type="radio" name="gpt_access" value="api" form="plan-form" data-gpt-access{% if gpt_access == "api" %} checked{% endif %}> API</label>
+    </fieldset>
+    <p class="text-body-sm text-muted">
+      Claude steps: check, arbiter, visual checks. GPT steps: analyze, evidence gate, reconcile.
+      API mode reads <span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span> from the server's environment. Keys are never shown or stored.
+    </p>
+    <p class="text-body-sm text-muted" id="gpt-base-url"{% if gpt_access != "api" %} hidden{% endif %}>
+      {%- if base_url %}GPT base URL: <span class="mono break-all">{{ base_url }}</span> (from <span class="mono">{{ base_url_env }}</span>; OpenAI's API when unset)
+      {%- else %}GPT base URL: {{ base_url_error }}{% endif -%}
+    </p>
+  </fieldset>
+
+  <div class="card stack stack--md">
+    <h2 class="section-title">Companion groups</h2>
+    {%- if grouping.state == "resolved" %}
+    <p class="text-body-md tabular">{{ plural(grouping.groups | length, "companion group") }} ({{ plural(grouping.grouped_documents, "document") }}) from the group notes.</p>
+    {%- elif report.companion_groups %}
+    <p class="text-body-md tabular">{{ plural(report.companion_groups, "companion group") }} ({{ plural(report.grouped_documents, "document") }}) from the <span class="mono">group</span> column in <span class="mono">sources.csv</span>.</p>
+    {%- elif report.has_group_column %}
+    <p class="text-body-md">No companion groups in the <span class="mono">group</span> column. Each document is its own unit.</p>
+    {%- else %}
+    <p class="text-body-md">No <span class="mono">group</span> column. Each document is its own unit unless group notes join them.</p>
+    {%- endif %}
+    <div class="setup-notes stack stack--sm">
+      <p class="font-medium">Group notes (optional)</p>
+      <p class="text-body-sm text-muted">Describe companion groups in plain text, one instruction per line. You preview the grouping request and approve it before anything is sent. If the <span class="mono">group</span> column is also filled in, both must agree.</p>
+      <p class="text-body-sm">{{ grouping_line }}</p>
+      {%- if grouping.state != "none" %}<p class="text-body-sm">{{ bm.grouping_status(grouping) }}</p>{% endif %}
+      <p><a class="btn btn--secondary" href="/batches/{{ bid }}/group-notes">{% if grouping.state == "none" %}Add group notes{% else %}Open group notes{% endif %}</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="card stack stack--lg" aria-labelledby="validation-title">
+  <div class="stack stack--xs">
+    <h2 class="section-title" id="validation-title">Validation</h2>
+    <p class="text-body-md tabular">
+      {%- set parts = [] %}
+      {%- if report.documents %}{% set _ = parts.append(plural(report.documents, "document")) %}{% endif %}
+      {%- if report.units is not none and report.documents %}{% set _ = parts.append(plural(report.units, "unit") ~ " (" ~ (report.standalone | count) ~ " standalone, " ~ plural(report.companion_groups, "companion group") ~ ")") %}{% endif %}
+      {%- for part in parts %}{{ part }} · {% endfor -%}
+      <span class="{% if report.blocking_count %}text-error font-medium{% endif %}">{{ plural(report.blocking_count, "blocking issue") }}</span> ·
+      <span class="{% if report.warning_count %}text-amber font-medium{% endif %}">{{ plural(report.warning_count, "warning") }}</span>
+    </p>
+  </div>
+
+  {%- if report.issues %}
+  <div class="stack stack--sm">
+    <h3 class="text-label-lg">Issues</h3>
+    {{ bm.issue_list(report.issues) }}
+  </div>
+  {%- else %}
+  <p class="row gap-xs text-body-md"><span class="text-primary">{{ ui.icon("check") }}</span>No issues found. The source CSV and its files are ready for the plan.</p>
+  {%- endif %}
+
+  {%- if report.rows %}
+  <div class="table-wrap">
+    <div class="table-scroll">
+      <table class="table" data-collapse-rows="10">
+        <caption class="sr-only">Source CSV rows</caption>
+        <thead>
+          <tr>
+            <th scope="col" class="num">Row</th>
+            <th scope="col">Firm</th>
+            <th scope="col">Date</th>
+            <th scope="col">Title</th>
+            <th scope="col">Markdown</th>
+            <th scope="col">PDF</th>
+            <th scope="col">Companion group</th>
+          </tr>
+        </thead>
+        <tbody>
+          {%- for row in report.rows %}
+          <tr>
+            <td class="num">{{ row.row }}</td>
+            <td>{{ row.firm | dash }}</td>
+            <td class="nowrap">{{ row.date | dash }}</td>
+            <td>{{ row.title | dash }}</td>
+            <td>{% if row.markdown == "Missing" %}<span class="text-error font-medium">Missing</span>{% else %}{{ row.markdown }}{% endif %}</td>
+            <td>{% if row.pdf == "Missing" %}<span class="text-error font-medium">Missing</span>{% else %}{{ row.pdf }}{% endif %}</td>
+            <td class="tabular">{{ row.group }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-footer">
+      <span data-rows-label>{{ plural(report.rows | length, "row") }}</span>
+      <button class="btn btn--text" type="button" data-rows-toggle hidden aria-expanded="false">Show all rows</button>
+    </div>
+  </div>
+  {%- endif %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/batches.js"></script>{% endblock %}

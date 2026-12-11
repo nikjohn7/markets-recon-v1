@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% block title %}{{ error.title }} — Markets Recon{% endblock %}
+{% block content %}
+<div class="stack stack--lg">
+  {{ ui.error_banner(error) }}
+  <p><a class="btn btn--text" href="/">{{ ui.icon("arrow_back") }}Back to batches</a></p>
+</div>
+{% endblock %}
