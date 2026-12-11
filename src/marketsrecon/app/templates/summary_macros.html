@@ -5,7 +5,7 @@
 {#- Header action "Plan summaries": only for a finished batch with its results ready. -#}
 {% macro plan_summaries_action(bid, view, batch_busy) -%}
 {%- if view.outputs_ready and not batch_busy %}
-<a class="btn btn--primary" href="/batches/{{ bid }}/summaries/new">Plan summaries</a>
+<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>
 {%- elif view.outputs_ready %}
 <div class="stack stack--xs outputs-action">
   <button type="button" class="btn btn--primary" disabled aria-describedby="plan-summaries-reason">Plan summaries</button>

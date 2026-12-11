@@ -58,8 +58,8 @@ no prompt, model default, threshold, or interpretation.
 
 ## Tests
 
-Four focused tests in `tests/unit/test_app_*.py` use the FastAPI test client,
-synthetic sources, and an injected fake runner, with no network:
+The dashboard tests in `tests/unit/test_app_*.py` use synthetic data. The four
+workflow tests use the FastAPI test client and fake runners with no network.
 
 1. Upload a small batch, validate, plan, approve, start, poll status to
    finished, list results, open one result's evidence, and download the
@@ -67,6 +67,8 @@ synthetic sources, and an injected fake runner, with no network:
 2. Stop a running batch, then resume it to finished.
 3. Page and file serving refuses paths outside the job's frozen inputs.
 4. Run summaries through to a binder download.
+5. Check that only verified physical pages get PDF links and that an
+   unverified Markdown citation opens the source document.
 
 Final checks: one full run of
 `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit`,
@@ -111,6 +113,11 @@ check of each page.
   - Pages show calls used against the approved limit and no longer show
     calls remaining.
   - The stop-and-resume test also checks the per-run time line.
+- **Navigation fixes.** Only whole-page matches, column matches and direct
+  PDF reads link to physical pages. The summary form now uses
+  `GET /batches/{bid}/summaries`, leaving `new` available as a summary ID.
+  Both focused tests passed, including approval and binder download for
+  a summary named `new`.
 - **Not implemented, with reasons.**
   - The summary plan form has no binder formatting choice. The Word binder
     (`.docx`) turns firm-page Markdown lists, subheadings, and code spans

@@ -24,7 +24,7 @@ URL map (every router follows it; `bid` is a 12-hex batch ID, `sid` a summary ID
     GET  /batches/{bid}/sources/{source_id}/document           frozen Markdown shown as text
     GET  /batches/{bid}/outputs                   outputs (exports + summary runs)
     GET  /batches/{bid}/downloads/{name}          results/failures spreadsheets and results.json
-    GET  /batches/{bid}/summaries/new             summary plan form
+    GET  /batches/{bid}/summaries                 summary plan form
     POST /batches/{bid}/summaries                 freeze a summary plan
     GET  /batches/{bid}/summaries/{sid}           summary plan / run page in every state
     POST /batches/{bid}/summaries/{sid}/approve   approve + start

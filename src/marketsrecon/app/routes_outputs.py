@@ -69,7 +69,7 @@ def _plan_form(request: Request, bid: str, form: outputs.PlanForm, error: AppErr
     return render(request, "summary_new.html", context, status_code=status_code)
 
 
-@router.get("/batches/{bid}/summaries/new")
+@router.get("/batches/{bid}/summaries")
 def summary_new(request: Request, bid: str):
     return _plan_form(request, valid_batch_id(bid), outputs.PlanForm())
 

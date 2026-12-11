@@ -11,9 +11,10 @@ import os
 import re
 
 from marketsrecon import batch
-from marketsrecon.app import service
+from marketsrecon.app import results_view, service
 from marketsrecon.app.storage import DataDir
 from tests.app_support import make_client
+from tests.results_support import synthetic_results
 from tests.summary_support import ExtractionRunner, SyntheticSource
 
 SCRIPT = "<script>alert('synthetic')</script>"
@@ -121,3 +122,19 @@ def test_pages_and_documents_are_served_only_from_verified_frozen_inputs(tmp_pat
     changed = client.get(f"{base}/{markdown_only.source_id}/document")
     assert changed.status_code == 409
     assert "Synthetic replacement text." not in changed.text
+
+
+def test_evidence_links_require_verified_physical_pages():
+    index = results_view.ResultsIndex(synthetic_results())
+    links = {doc.source_id: results_view.SourceLink(doc.source_id, bool(doc.pdf_sha256))
+             for doc in index.documents.values()}
+    unverified = next(p for p in index.passages.values() if p.page_outcome == "not_found" and p.locator.pages)
+    link = results_view.page_link("batch", index, links, unverified)
+    assert link.kind == "document"
+    assert link.href.endswith(f"/document?passage={unverified.passage_id}")
+
+    for basis in ("whole_page", "columns", "pdf_read"):
+        passage = next(p for p in index.passages.values() if p.match_basis == basis)
+        link = results_view.page_link("batch", index, links, passage)
+        assert link.kind == "page"
+        assert link.href.endswith(f"/pages/{passage.locator.pages[0]}.png")

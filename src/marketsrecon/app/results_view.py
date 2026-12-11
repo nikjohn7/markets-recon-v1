@@ -329,7 +329,8 @@ def page_link(bid: str, index: ResultsIndex, links: dict[str, SourceLink], passa
     if source is None:
         return None
     pages = passage.locator.pages
-    if source.has_pdf and document.pdf_sha256 and pages:
+    verified = passage.match_basis in ("whole_page", "columns", "pdf_read")
+    if verified and source.has_pdf and document.pdf_sha256 and pages:
         page = pages[0]
         if document.pdf_page_count is None or page <= document.pdf_page_count:
             return PageLink(f"/batches/{bid}/sources/{source.source_id}/pages/{page}.png", f"p. {page}",

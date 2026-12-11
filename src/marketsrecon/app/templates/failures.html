@@ -3,7 +3,7 @@
 {% extends "batch_base.html" %}
 {% block title %}Failures · {{ view.name }} — Markets Recon{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/results.css">{% endblock %}
-{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries/new">Plan summaries</a>{% endif %}{% endblock %}
+{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>{% endif %}{% endblock %}
 {% block state_line %}{{ header_line or "" }}{% endblock %}
 {% block batch_content %}
 <div class="stack stack--xl">

@@ -87,7 +87,7 @@
   {#- ---------------------------------------------------------------- Stale #}
   {%- elif sv.stale %}
   {{ sm.stale_banner() }}
-  <a class="btn btn--secondary self-start" href="/batches/{{ bid }}/summaries/new">Plan summaries</a>
+  <a class="btn btn--secondary self-start" href="/batches/{{ bid }}/summaries">Plan summaries</a>
 
   {#- ------------------------------------------------- Running, Interrupted, Failed, Done #}
   {%- else %}
