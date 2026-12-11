@@ -1,0 +1,48 @@
+{#- Macros for the new batch and group notes pages. Import with:
+    {% import "_batches_macros.html" as bm %} -#}
+{% import "_macros.html" as ui %}
+
+{#- One line on where the group notes stand (routes_batches.Grouping). -#}
+{% macro grouping_status(grouping) -%}
+{%- if grouping.state == "notes" -%}Notes uploaded. Preview the grouping request.
+{%- elif grouping.state == "previewed" -%}Grouping request previewed. Approve 1 call to resolve it.
+{%- elif grouping.state == "resolving" -%}Resolving the group notes.
+{%- elif grouping.state == "resolved" -%}Resolved: {{ plural(grouping.groups | length, "companion group") }}, {{ plural(grouping.binding.warnings | length, "warning") }}.
+{%- elif grouping.state == "failed" -%}Grouping stopped. The plan cannot use these notes.
+{%- elif grouping.state == "error" -%}The grouping request cannot be read.
+{%- endif -%}
+{%- endmacro %}
+
+{#- Validation issues (validation.Issue): the "Blocking:" / "Warning:" prefix carries the meaning;
+    icon and colour repeat it. Rows beyond the first sit behind a disclosure. -#}
+{% macro issue_list(issues) -%}
+<ul class="issue-list">
+  {%- for issue in issues %}
+  <li class="issue issue--{{ issue.level }}">
+    <span class="issue__icon">{{ ui.icon("error" if issue.level == "blocking" else "warning", 20) }}</span>
+    <div class="stack stack--xs grow">
+      <p><span class="issue__prefix">{{ issue.prefix }}</span> {{ issue.message }}
+        {%- if issue.code %} <span class="mono break-all">{{ issue.code }}</span>{% endif %}
+        {%- if issue.places %} ({{ issue.places[0].text }}){% endif %}</p>
+      {%- if issue.next_step %}<p class="text-body-sm text-muted">{{ issue.next_step }}</p>{% endif %}
+      {%- if issue.places | length > 1 %}
+      <details class="details">
+        <summary>{{ ui.icon("expand_more") }}{{ plural(issue.places | length - 1, "more row") }} with this warning</summary>
+        <ul class="issue__more text-body-sm">
+          {%- for place in issue.places[1:] %}<li>{{ place.text }}</li>{% endfor %}
+        </ul>
+      </details>
+      {%- endif %}
+      {%- if issue.names %}
+      <details class="details">
+        <summary>{{ ui.icon("expand_more") }}{{ plural(issue.names | length, "more file") }}</summary>
+        <ul class="issue__more text-body-sm">
+          {%- for name in issue.names %}<li class="mono break-all">{{ name }}</li>{% endfor %}
+        </ul>
+      </details>
+      {%- endif %}
+    </div>
+  </li>
+  {%- endfor %}
+</ul>
+{%- endmacro %}

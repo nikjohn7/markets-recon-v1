@@ -1,0 +1,207 @@
+{#- Summary page in every state:
+    Awaiting approval (frozen plan + approval dialog), Running, Interrupted, Failed, Stale, Done.
+    Context: bid, view, state_line, run (outputs.SummaryRun), sid, error (from the action just taken),
+    dialog (dialog to reopen after a refused submit), values (submitted fields), batch_sources, format_markdown. -#}
+{% extends "batch_base.html" %}
+{% import "_macros.html" as ui %}
+{% import "summary_macros.html" as sm %}
+{% block title %}Summary {{ sid }} — {{ view.name }} — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/outputs.css">{% endblock %}
+{% block state_line %}{{ state_line or "" }}{% endblock %}
+{% block batch_content %}
+{%- set sv = run.view %}
+{%- set status = run.status %}
+{%- set plan = run.plan %}
+{%- set awaiting = sv.label == "Awaiting approval" %}
+<a class="link row gap-xs self-start text-label-lg" href="/batches/{{ bid }}/outputs">{{ ui.icon("arrow_back") }} Outputs</a>
+{%- if error and dialog is none %}{{ ui.error_banner(error, role="alert") }}{% endif %}
+{%- if sv.refusal and not error %}{{ ui.error_banner(sv.refusal) }}{% endif %}
+
+<section class="card stack stack--lg" aria-labelledby="summary-title"
+  {%- if sv.running %} data-summary-progress="/batches/{{ bid }}/summaries/{{ sid }}/progress.json"{% endif %}>
+  <div class="row row--between row--start gap-lg wrap">
+    <div class="stack stack--xs grow">
+      <div class="row gap-md wrap">
+        <h2 class="text-headline-md" id="summary-title"><span class="text-muted">{{ "Summary plan " if awaiting else "Summary run " }}</span><span class="mono">{{ sid }}</span></h2>
+        <span data-summary-chip>{{ ui.chip(sv.label, sv.colour) }}</span>
+      </div>
+      {%- if awaiting %}
+      {%- if sv.line %}<p class="text-body-md text-muted tabular">{{ sv.line }}</p>{% endif %}
+      {%- else %}
+      <p class="text-body-md text-muted">{{ sm.settings_line(run) }}</p>
+      {%- if sv.cause %}
+      <p class="text-body-md text-muted tabular"><span class="text-strong">{{ sv.line }}</span>{% if run.calls_line %} · {{ run.calls_line }}{% endif %}</p>
+      {%- else %}
+      <p class="text-body-md text-muted tabular" data-summary-calls aria-live="{{ 'polite' if sv.running else 'off' }}">{{ sm.times_line(run) }}</p>
+      {%- endif %}
+      {%- endif %}
+    </div>
+    {%- if sv.running %}
+    <button type="button" class="btn btn--secondary" data-dialog-open="stop-summary">Stop summary run</button>
+    {%- endif %}
+  </div>
+
+  {#- ---------------------------------------------------------------- Awaiting approval #}
+  {%- if awaiting %}
+  <div class="summary-plan">
+    <div class="stack stack--lg">
+      <dl class="dl dl--wide">
+        <dt>Summary plan hash</dt><dd class="mono" title="{{ plan.sha256 }}">{{ plan.sha256 | short_hash }}</dd>
+        <dt>Batch job</dt><dd class="mono" title="{{ plan.job_id }}">{{ plan.job_id | short_job }}</dd>
+        <dt>Results version</dt><dd class="mono" title="{{ plan.batch.results_content_sha256 }}">{{ plan.batch.results_content_sha256 | short_hash }}</dd>
+        <dt>Run through</dt><dd>{{ run.through }}</dd>
+        {%- if run.has_binder %}
+        <dt>Binder title</dt><dd>{{ run.binder_title | dash }}</dd>
+        <dt>Binder formatting</dt><dd>{{ format_markdown if plan.settings.format_markdown else "Off" }}</dd>
+        {%- endif %}
+        <dt>Sources</dt><dd>{{ plan.sources | length | count }}{% if batch_sources %} of {{ batch_sources | count }}{% endif %} included</dd>
+        <dt>Expected outputs</dt><dd>{{ run.expected_outputs }}</dd>
+      </dl>
+      <div class="stack stack--sm">
+        <h3 class="text-headline-sm">Model access</h3>
+        <dl class="dl">
+          <dt>Claude</dt><dd>{{ "API" if run.claude_access == "Claude: API" else "Subscription" }}</dd>
+          <dt>GPT</dt><dd>Not used by summaries</dd>
+        </dl>
+        <p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+      </div>
+      {{ sm.stage_models(run) }}
+    </div>
+    <div class="summary-plan__limit stack stack--md">
+      <div class="stat">
+        <span class="stat__label">Proposed call limit</span>
+        <span class="row gap-xs"><span class="stat__value">{{ plan.proposed_call_limit | count }}</span><span class="text-body-md text-muted">calls</span></span>
+      </div>
+      <p class="text-body-md">The limit lets every digest and firm page run twice, with repairs.</p>
+      <p class="text-body-sm text-muted">It covers every call for this summary run, including retries and resumes, and is separate from the batch's call limit.</p>
+      {%- if batch_busy %}
+      <button type="button" class="btn btn--primary self-start" disabled aria-describedby="approve-reason">Approve and start</button>
+      <p class="disabled-reason" id="approve-reason">Available when the batch is free.</p>
+      {%- else %}
+      <button type="button" class="btn btn--primary self-start" data-dialog-open="approve-summary">Approve and start</button>
+      {%- endif %}
+    </div>
+  </div>
+  {%- if batch_busy %}{{ ui.banner("info", "The batch is busy.", "Summary plans and runs wait until it is free.") }}{% endif %}
+
+  {#- ---------------------------------------------------------------- Stale #}
+  {%- elif sv.stale %}
+  {{ sm.stale_banner() }}
+  <a class="btn btn--secondary self-start" href="/batches/{{ bid }}/summaries">Plan summaries</a>
+
+  {#- ------------------------------------------------- Running, Interrupted, Failed, Done #}
+  {%- else %}
+  {%- if sv.label == "Failed" %}
+  {{ ui.banner("error", "Summary run failed.", sv.error, note="Fix the cause, then resume.") }}
+  {%- endif %}
+  {{ sm.stage_list(run, live=sv.running) }}
+  {%- if sv.running %}
+  {{ ui.banner("info", "A summary run is in progress.", "The batch cannot resume until it ends.") }}
+  {%- endif %}
+  {%- if run.downloads %}
+  {{ sm.downloads_table(bid, run) }}
+  <p class="text-body-sm text-muted">Stored under <span class="mono">summaries/{{ sid }}/</span> in the batch job directory.</p>
+  {%- elif sv.label != "Done" %}
+  <p class="text-body-sm text-muted">Downloads: {{ DASH }}</p>
+  {%- endif %}
+
+  {%- if sv.label in ("Interrupted", "Failed") %}
+  {%- set limit_cause = sv.cause == "call_limit" %}
+  <form class="summary-resume" method="post" action="/batches/{{ bid }}/summaries/{{ sid }}/resume">
+    {{ ui.csrf_field() }}
+    <div class="stack stack--xs grow">
+      {%- if limit_cause %}
+      <p class="text-body-md text-strong">Approve a higher limit</p>
+      <p class="text-body-md">The summary run stopped at the call limit ({{ status.calls_used | count }} of {{ status.call_limit | count }} used). Verified outputs are kept. Enter a limit above {{ status.call_limit | count }}, then resume.</p>
+      {%- elif run.remain_line %}
+      <p class="text-body-md">{{ run.remain_line }}</p>
+      {%- endif %}
+      <p class="text-body-sm text-muted">{{ run.keeps_line }}</p>
+    </div>
+    <div class="row row--end gap-md wrap">
+      {%- if limit_cause %}
+      <div class="field">
+        <label class="label" for="resume-call-limit">Call limit</label>
+        <input class="input input--number tabular" id="resume-call-limit" name="call_limit" type="text" inputmode="numeric" required value="{{ values.call_limit or '' }}">
+      </div>
+      {%- endif %}
+      <div class="field">
+        <label class="label" for="resume-workers">Workers</label>
+        <input class="input input--number tabular summary-workers" id="resume-workers" name="workers" type="text" inputmode="numeric" value="{{ values.workers or (status.workers or 3) }}">
+      </div>
+      <button type="submit" class="btn btn--primary"{% if batch_busy %} disabled aria-describedby="resume-reason"{% endif %}>Resume summary run</button>
+    </div>
+    {%- if batch_busy %}
+    <p class="disabled-reason" id="resume-reason">The batch is busy. Summary plans and runs wait until it is free.</p>
+    {%- endif %}
+  </form>
+  {%- endif %}
+  {%- endif %}
+
+  {%- if plan and not awaiting %}
+  <p class="text-body-sm text-muted">{{ plan.sources | length | count }}{% if batch_sources %} of {{ batch_sources | count }}{% endif %} sources included. Summary plan hash <span class="mono" title="{{ plan.sha256 }}">{{ plan.sha256 | short_hash }}</span>.</p>
+  {%- endif %}
+</section>
+
+{#- ---------------------------------------------------------------- Dialogs #}
+{%- if awaiting and not batch_busy %}
+{%- if error and dialog == "approve-summary" %}<span hidden data-reopen-dialog="approve-summary"></span>{% endif %}
+{%- set limit_value = values.call_limit if values.call_limit else plan.proposed_call_limit %}
+{%- set workers_value = values.workers if values.workers else 3 %}
+{% call ui.dialog("approve-summary", "Approve and start summary run",
+    run.expected_outputs ~ ". Call limit " ~ (plan.proposed_call_limit | count) ~ ". " ~ run.claude_access ~ ". Workers: 3.") %}
+<form method="post" action="/batches/{{ bid }}/summaries/{{ sid }}/approve" data-allow-resubmit>
+  {{ ui.csrf_field() }}
+  <input type="hidden" name="plan_sha256" value="{{ plan.sha256 }}">
+  <div class="dialog__body">
+    {%- if error and dialog == "approve-summary" %}{{ ui.error_banner(error, role="alert") }}{% endif %}
+    <dl class="dl dl--wide">
+      <dt>Summary ID</dt><dd class="mono">{{ sid }}</dd>
+      <dt>Batch job ID</dt><dd class="mono break-all">{{ plan.job_id }}</dd>
+      <dt>Summary plan hash</dt><dd class="mono break-all">{{ plan.sha256 }}</dd>
+      <dt>Run through</dt><dd>{{ run.through }}{% if run.has_binder and run.binder_title %} · “{{ run.binder_title }}”{% endif %}</dd>
+      <dt>Model access</dt><dd>{{ run.claude_access }}</dd>
+    </dl>
+    <div class="row gap-lg wrap">
+      <div class="field">
+        <label class="label" for="dlg-call-limit">Call limit</label>
+        <input class="input input--number tabular" id="dlg-call-limit" name="call_limit" type="text" inputmode="numeric" required autofocus value="{{ limit_value }}" aria-describedby="dlg-call-limit-help">
+      </div>
+      <div class="field">
+        <label class="label" for="dlg-workers">Workers</label>
+        <input class="input input--number tabular" id="dlg-workers" name="workers" type="text" inputmode="numeric" required value="{{ workers_value }}" aria-describedby="dlg-workers-help">
+      </div>
+    </div>
+    <p class="hint" id="dlg-call-limit-help">Proposed {{ plan.proposed_call_limit | count }}. The limit lets every digest and firm page run twice, with repairs. It covers every call for this summary run, including failed calls, retries and resumes, and is separate from the batch's call limit.</p>
+    <p class="hint" id="dlg-workers-help">Up to this many source digests run at once{% if "firm_pages" in plan.stages %}, then up to this many firm pages{% endif %}.{% if run.has_binder %} The binder is built once every firm page is verified.{% endif %}</p>
+    <p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close>Cancel</button>
+    <button type="submit" class="btn btn--primary">Approve and start</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+
+{%- if sv.running %}
+{% call ui.dialog("stop-summary", "Stop summary run?", "Work in progress stops now and restarts in a new attempt on resume. Verified outputs are kept. The summary run will show as Interrupted.") %}
+<form method="post" action="/batches/{{ bid }}/summaries/{{ sid }}/stop">
+  {{ ui.csrf_field() }}
+  <div class="dialog__body">
+    <dl class="dl dl--wide">
+      <dt>Summary ID</dt><dd class="mono">{{ sid }}</dd>
+      <dt>Stages</dt><dd class="tabular">{{ run.stages_line }}</dd>
+      <dt>Calls</dt><dd class="tabular">{{ run.calls_line or DASH }}</dd>
+    </dl>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close autofocus>Keep running</button>
+    <button type="submit" class="btn btn--primary">Stop summary run</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+{% endblock %}
+
+{% block scripts %}<script src="/static/outputs.js"></script>{% endblock %}

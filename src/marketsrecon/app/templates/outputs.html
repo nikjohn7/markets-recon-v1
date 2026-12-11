@@ -1,0 +1,74 @@
+{#- Outputs: exports and the batch's summary runs.
+    Context: bid, view, state_line, status, exports (outputs.Exports), runs ([outputs.SummaryRun]), batch_busy. -#}
+{% extends "batch_base.html" %}
+{% import "_macros.html" as ui %}
+{% import "summary_macros.html" as sm %}
+{% block head %}<link rel="stylesheet" href="/static/outputs.css">{% endblock %}
+{% block state_line %}{{ state_line or "" }}{% endblock %}
+{% block header_actions %}{{ sm.plan_summaries_action(bid, view, batch_busy) }}{% endblock %}
+{% block batch_content %}
+<section class="stack stack--md" aria-labelledby="exports-title">
+  <div class="stack stack--xs">
+    <h2 class="text-headline-md" id="exports-title">Exports</h2>
+    {%- if exports.ready and (exports.created_at or exports.results_version) %}
+    <p class="text-body-md text-muted tabular">
+      {%- if exports.created_at %}Created {{ exports.created_at | datetime }}{% endif -%}
+      {%- if exports.created_at and exports.results_version %} · {% endif -%}
+      {%- if exports.results_version %}Built from results version <span class="mono" title="{{ exports.results_version }}">{{ exports.results_version | short_hash }}</span>{% endif -%}
+    </p>
+    {%- endif %}
+  </div>
+  {%- if not exports.spreadsheets %}
+  {{ ui.banner("info", "Spreadsheets were not selected for this batch.", "The plan publishes reconciled results only.") }}
+  {%- endif %}
+  {%- if not exports.ready %}
+  {{ ui.banner("info", "Outputs appear when the batch finishes.", "The results file" ~ (" and spreadsheets are" if exports.spreadsheets else " is") ~ " published after every unit is done.") }}
+  {%- elif exports.files %}
+  <div class="table-wrap">
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">File</th>
+            <th scope="col">Contents</th>
+            <th scope="col" class="num">Rows</th>
+            <th scope="col" class="text-right"><span class="sr-only">Download</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {%- for file in exports.files %}
+          <tr>
+            <th scope="row" class="mono outputs-file">{{ file.file_name }}</th>
+            <td>{{ file.contents }}{% if file.optional %} <span class="text-muted">· Optional</span>{% endif %}</td>
+            <td class="num">{{ file.rows }}</td>
+            <td class="text-right">
+              <a class="btn btn--text btn--compact" href="/batches/{{ bid }}/downloads/{{ file.download }}" download aria-label="Download {{ file.file_name }}">{{ ui.icon("download") }} Download</a>
+            </td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {%- else %}
+  <div class="table-wrap"><p class="empty">No export files are available.</p></div>
+  {%- endif %}
+</section>
+
+<section class="stack stack--md" aria-labelledby="summaries-title">
+  <div class="stack stack--xs">
+    <h2 class="text-headline-md" id="summaries-title">Summaries</h2>
+    {%- if runs %}
+    <p class="text-body-md text-muted">{{ plural(runs | length, "summary run") }}. Each run has its own summary ID, plan, approval and call limit. A summary run and batch processing cannot run at the same time.</p>
+    {%- endif %}
+  </div>
+  {%- if not runs %}
+  <div class="card card--tight"><p class="text-body-md text-muted">No summary runs. Use Plan summaries to plan one.</p></div>
+  {%- else %}
+  {{ sm.runs_table(bid, runs) }}
+  {%- for run in runs %}
+  {{ sm.run_card(bid, run, link=true, batch_sources=status.plan.manifest.sources | length if status and status.plan else None) }}
+  {%- endfor %}
+  {%- endif %}
+</section>
+{% endblock %}

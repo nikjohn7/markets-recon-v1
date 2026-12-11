@@ -1,0 +1,330 @@
+{#- Batch overview in every state. page_state: awaiting | running | interrupted | failed | finished. -#}
+{% extends "batch_base.html" %}
+{% import "_macros.html" as ui %}
+{% import "overview_macros.html" as ov %}
+{% block head %}<link rel="stylesheet" href="/static/overview.css">{% endblock %}
+
+{% block header_actions %}
+{%- if page_state == "awaiting" -%}
+<button type="button" class="btn btn--primary" data-dialog-open="approve-dialog" aria-haspopup="dialog">Approve and start</button>
+{%- elif page_state == "running" -%}
+<button type="button" class="btn btn--secondary" data-dialog-open="stop-dialog" aria-haspopup="dialog">Stop batch</button>
+{%- elif page_state == "finished" -%}
+{%- if summary_live -%}
+<div class="stack stack--xs">
+  <button type="button" class="btn btn--primary" disabled aria-describedby="plan-summaries-reason">Plan summaries</button>
+  <p class="disabled-reason" id="plan-summaries-reason">Available when the summary run ends.</p>
+</div>
+{%- else -%}
+<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>
+{%- endif -%}
+{%- endif -%}
+{% endblock %}
+
+{% block state_line %}{% if finished %}{{ finished.line }}{% endif %}{% endblock %}
+
+{% block batch_content %}
+<div class="stack stack--xl" id="overview" data-state="{{ page_state }}" data-progress-url="/batches/{{ bid }}/progress.json"
+     data-failed-documents="{{ view.failed_documents }}"{% if open_dialog %} data-open-dialog="{{ open_dialog }}"{% endif %}>
+
+  {#- Banners: an action's refusal first (announced), then the page state. -#}
+  {%- if action_error %}
+  {{ ui.error_banner(action_error, role="alert" if action_error.banner == "error" else "status") }}
+  {%- endif %}
+  {%- for banner in page_banners %}
+  {{ ui.error_banner(banner) }}
+  {%- endfor %}
+
+  {%- if page_state == "awaiting" %}
+  {#- Awaiting approval: the frozen plan, the proposed call limit and values that cannot exist yet. -#}
+  <div class="ov-plan-grid">
+    <section class="card" aria-labelledby="plan-heading">
+      <h2 class="text-headline-md" id="plan-heading">Plan</h2>
+      {{ ov.plan_details(panel, view) }}
+    </section>
+    <div class="stack stack--lg">
+      <section class="card" aria-labelledby="limit-heading">
+        <div class="stack stack--sm">
+          <h2 class="text-label-md text-muted" id="limit-heading">Proposed call limit</h2>
+          <p class="row gap-sm ov-limit"><span class="text-display-stat tabular">{{ panel.proposed_call_limit | count }}</span><span class="text-headline-md">model calls</span></p>
+          <p class="text-body-md">The limit covers every call, including retries, repairs and resumes. If it is reached, the batch stops and finished units are kept.</p>
+        </div>
+        <dl class="dl dl--wide tabular">
+          <dt>Reconcile call allowance</dt><dd>{% if panel.reconcile_call_allowance %}{{ panel.reconcile_call_allowance | count }} (included in the {{ panel.proposed_call_limit | count }}){% else %}{{ DASH }}{% endif %}</dd>
+          <dt>Approved call limit</dt><dd>{{ view.call_limit | count }}</dd>
+          <dt>Workers</dt><dd>{{ workers }} (default; set when you approve)</dd>
+        </dl>
+      </section>
+      <section class="card" aria-labelledby="progress-heading">
+        <h2 class="text-headline-md" id="progress-heading">Progress</h2>
+        <dl class="dl dl--wide tabular">
+          <dt>Units done</dt><dd>{{ DASH }}</dd>
+          <dt>Calls used</dt><dd>{{ DASH }}</dd>
+          <dt>Results</dt><dd>{{ DASH }}</dd>
+          <dt>Needs review</dt><dd>{{ DASH }}</dd>
+          <dt>Documents failed</dt><dd>{{ DASH }}</dd>
+        </dl>
+        <p class="text-body-sm text-muted">Nothing runs until the plan is approved.</p>
+      </section>
+    </div>
+  </div>
+
+  <section class="stack stack--md" aria-labelledby="units-heading">
+    <div class="row row--between">
+      <h2 class="text-headline-md" id="units-heading">Units</h2>
+      <p class="text-body-sm text-muted tabular">Showing {{ panel.plan_units | length | count }} of {{ panel.units_text }}</p>
+    </div>
+    <div class="table-wrap">
+      <div class="table-scroll">
+        <table class="table">
+          <thead><tr><th scope="col">Unit</th><th scope="col">Firm</th><th scope="col">Documents</th><th scope="col">Date</th><th scope="col">PDF</th></tr></thead>
+          <tbody>
+            {%- for unit in panel.plan_units %}
+            <tr><td class="mono nowrap">{{ unit.unit_id }}</td><td>{{ unit.firm }}</td><td>{{ unit.documents }}</td><td class="tabular nowrap">{{ unit.date }}</td><td>{{ unit.pdf }}</td></tr>
+            {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  {%- else %}
+  {#- Running, interrupted, failed and finished, including a stop at the call limit. -#}
+  {%- if page_state == "interrupted" and view.cause == "call_limit" %}
+  {% call ui.banner("warning", "Call limit reached.", "Batch stopped at the call limit (" ~ (view.calls_used | count) ~ " of " ~ (view.call_limit | count) ~ " used). Finished units are kept. Check Failures for repeated attempts before approving a higher limit.") %}
+  <button type="button" class="btn btn--primary" data-dialog-open="limit-dialog" aria-haspopup="dialog">Approve a higher limit</button>
+  {% endcall %}
+  {%- elif page_state == "interrupted" %}
+  {{ ui.banner("warning", "The batch was interrupted before it finished.", interrupted_detail) }}
+  {%- elif page_state == "failed" %}
+  {{ ui.banner("error", "Batch failed. No new units started.", view.error, note="Fix the cause, then resume.") }}
+  {%- endif %}
+
+  {%- if page_state in ("interrupted", "failed") %}
+  <section class="card" aria-labelledby="resume-heading">
+    <h2 class="text-headline-md" id="resume-heading">Resume</h2>
+    <div class="stack stack--xs text-body-md tabular" id="resume-desc">
+      <p>Resume uses the existing approval.</p>
+      <p>Unfinished units rerun; finished and failed sources are kept.</p>
+    </div>
+    {%- if page_state == "failed" %}
+    <div class="stack stack--sm">
+      <h3 class="text-headline-sm">Model access</h3>
+      {{ ui.model_access_readonly(view.model_access) }}
+    </div>
+    {%- endif %}
+    <form method="post" action="/batches/{{ bid }}/resume" class="row gap-md ov-resume-form">
+      {{ ui.csrf_field() }}
+      {{ ov.workers_field("resume-workers", workers, "resume-desc") }}
+      {%- if needs_limit %}
+      <button type="submit" class="btn btn--primary" disabled aria-describedby="resume-reason">Resume batch</button>
+      {%- else %}
+      <button type="submit" class="btn btn--primary">Resume batch</button>
+      {%- endif %}
+    </form>
+    {%- if needs_limit %}
+    <p class="disabled-reason tabular" id="resume-reason">The call limit is reached ({{ view.calls_used | count }} of {{ view.call_limit | count }} calls used). Approve a higher limit to resume.</p>
+    {%- if view.cause != "call_limit" %}
+    <p><button type="button" class="btn btn--secondary" data-dialog-open="limit-dialog" aria-haspopup="dialog">Approve a higher limit</button></p>
+    {%- endif %}
+    {%- endif %}
+  </section>
+  {%- endif %}
+
+  <section class="card" aria-label="Progress">
+    {{ ui.stepper(stages) }}
+    <div class="stack stack--sm">
+      <div class="row gap-md">
+        <div class="grow">{{ ui.progress_bar(view.units_done, view.units, id="units-bar") }}</div>
+        <span class="text-body-md tabular nowrap" id="bar-label">{% if page_state == "finished" %}{{ bar_label }} done{% else %}{{ bar_label }}{% endif %}</span>
+      </div>
+      {%- if page_state == "running" %}
+      <p class="text-body-md tabular" id="live-line" aria-live="polite">{{ live_line }}</p>
+      <p class="text-body-sm text-muted tabular" id="meta-line">{{ meta_line }}</p>
+      {%- elif page_state == "finished" %}
+      <p class="text-body-md tabular">Finished {{ finished_at | datetime }} · {{ calls_line }}</p>
+      <p class="text-body-sm text-muted tabular">{{ run_time_line }}</p>
+      {%- else %}
+      <p class="text-body-md tabular">{{ live_line }}</p>
+      <p class="text-body-sm text-muted tabular">{{ meta_line }}</p>
+      {%- endif %}
+    </div>
+
+    <div class="ov-counts">
+      <div class="stack stack--sm">
+        <h3 class="text-headline-sm">Units</h3>
+        <div class="row gap-xl">
+          {%- for state, (label, colour) in states.items() %}
+          {{ ov.count_stat(counts[state], label, key=state, hidden=not counts[state]) }}
+          {%- endfor %}
+        </div>
+      </div>
+      <div class="stack stack--sm">
+        <h3 class="text-headline-sm">Documents</h3>
+        <div class="row gap-xl">
+          {%- if page_state == "finished" %}
+          {{ ov.count_stat(finished.documents_in_results, "In results") }}
+          {%- endif %}
+          {{ ov.count_stat(view.failed_documents, "Failed. Not rerun on resume; include in a new batch." if page_state == "interrupted" else "Failed", key="failed-documents") }}
+        </div>
+      </div>
+      {%- if page_state == "finished" %}
+      <div class="stack stack--sm">
+        <h3 class="text-headline-sm">Results</h3>
+        <div class="row gap-xl">
+          {{ ov.count_stat(finished.results, "Results") }}
+          {{ ov.count_stat(finished.need_review, "Need review") }}
+        </div>
+      </div>
+      {%- else %}
+      <div class="stack stack--sm">
+        <h3 class="text-headline-sm">Results</h3>
+        <div class="row gap-xl">
+          {{ ov.count_stat(none, "Results") }}
+          {{ ov.count_stat(none, "Need review") }}
+        </div>
+      </div>
+      {%- endif %}
+    </div>
+
+    {%- if failed_units %}
+    {%- set unit_list = failed_units | join(", ") %}
+    <p class="text-body-sm text-muted">
+      {%- if page_state == "running" -%}
+      The {{ plural(view.failed_documents, "failed document") }} {{ "are" if view.failed_documents != 1 else "is" }} inside done units (<span class="mono">{{ unit_list }}</span>). Their units finished and the batch keeps running. Failed documents are not rerun; include them in a new batch.
+      {%- elif page_state == "finished" -%}
+      The {{ plural(view.failed_documents, "failed document") }} {{ "were" if view.failed_documents != 1 else "was" }} inside done units and produced no results. Failed documents are not rerun; include them in a new batch.
+      {%- else -%}
+      {{ plural(view.failed_documents, "document") }} failed inside done units (<span class="mono">{{ unit_list }}</span>).
+      {%- endif -%}
+    </p>
+    {%- endif %}
+    {%- if page_state == "failed" %}
+    <p class="text-body-sm text-muted">No results or spreadsheets were written.</p>
+    {%- endif %}
+
+    {%- if page_state == "finished" %}
+    <details class="details">
+      <summary>{{ ui.icon("expand_more") }}<span>Plan as approved</span></summary>
+      <div class="stack stack--lg mt-sm">
+        {{ ov.plan_details(panel, view, "finished-stage-list") }}
+        <dl class="dl dl--wide tabular">
+          <dt>Approved call limit</dt><dd>{{ view.call_limit | count }}</dd>
+          <dt>Workers</dt><dd>{{ view.workers | count }}</dd>
+        </dl>
+      </div>
+    </details>
+    {%- endif %}
+  </section>
+
+  {{ ov.units_table(rows, counts, states, show_step=page_state != "finished", running=page_state == "running") }}
+  {%- endif %}
+</div>
+
+{#- Dialogs. -#}
+{%- if page_state == "awaiting" %}
+{% call ui.dialog("approve-dialog", "Approve and start batch", approve_summary) %}
+<form method="post" action="/batches/{{ bid }}/approve" data-approval-form
+      data-units-text="{{ panel.units_text }}" data-access-text="{{ panel.access_line }}">
+  {{ ui.csrf_field() }}
+  <input type="hidden" name="plan_sha256" value="{{ panel.plan_sha256 }}">
+  <div class="dialog__body stack stack--lg">
+    {%- if dialog_error %}
+    {{ ui.error_banner(dialog_error, role="alert" if dialog_error.banner == "error" else "status") }}
+    {%- endif %}
+    <dl class="dl dl--wide">
+      <dt>Batch</dt><dd>{{ view.name }}</dd>
+      <dt>Job ID</dt><dd class="mono break-all">{{ panel.job_id }}</dd>
+      <dt>Plan hash</dt><dd class="mono break-all">{{ panel.plan_sha256 }}</dd>
+      <dt>Outputs</dt><dd>{{ panel.outputs }}</dd>
+      <dt>Companion groups</dt><dd class="tabular">{{ ov.companion_groups(panel, short=True) }}</dd>
+    </dl>
+    <div class="stack stack--sm">
+      <div class="grid-2">
+        <div class="field">
+          <label class="label" for="approve-call-limit">Approved call limit</label>
+          <input class="input" id="approve-call-limit" name="call_limit" type="text" inputmode="numeric" autocomplete="off" required autofocus
+                 value="{{ approve_limit }}" aria-describedby="approve-call-limit-help">
+          <p class="hint tabular" id="approve-call-limit-help">Proposed {{ panel.proposed_call_limit | count }}.{% if panel.reconcile_call_allowance %} Includes the reconcile call allowance of {{ panel.reconcile_call_allowance | count }}.{% endif %}</p>
+        </div>
+        <div class="field">
+          <label class="label" for="approve-workers">Workers</label>
+          <input class="input input--number" id="approve-workers" name="workers" type="number" min="1" max="32" step="1" required
+                 value="{{ workers }}" aria-describedby="approve-workers-help">
+          <p class="hint" id="approve-workers-help">Units processed at once. Not part of the plan; resume can use a different count.</p>
+        </div>
+      </div>
+      <p class="text-body-sm text-muted">The limit covers every call, including retries, repairs and resumes. If it is reached, the batch stops and finished units are kept.</p>
+    </div>
+    <div class="stack stack--sm">
+      <h3 class="text-headline-sm">Model access</h3>
+      {{ ui.model_access_readonly(view.model_access) }}
+    </div>
+    {{ ov.stage_table(panel, "dialog-stage-list") }}
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close>Cancel</button>
+    <button type="submit" class="btn btn--primary">Approve and start</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+
+{%- if page_state == "running" %}
+{% call ui.dialog("stop-dialog", "Stop batch?", "Running units stop now and rerun on resume. " ~ plural(counts.done, "done unit") ~ (" is" if counts.done == 1 else " are") ~ " kept. The batch will show as Interrupted.") %}
+<form method="post" action="/batches/{{ bid }}/stop">
+  {{ ui.csrf_field() }}
+  <div class="dialog__body">
+    <dl class="dl dl--wide tabular">
+      <dt>Batch</dt><dd>{{ view.name }}</dd>
+      <dt>Job ID</dt><dd class="mono break-all">{{ panel.job_id }}</dd>
+      <dt>Units</dt><dd data-stop-units>{{ counts.done | count }} done · {{ counts.running | count }} running · {{ counts.queued | count }} queued</dd>
+      <dt>Calls</dt><dd data-stop-calls>{{ calls_line }}</dd>
+    </dl>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close autofocus>Keep running</button>
+    <button type="submit" class="btn btn--primary">Stop batch</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+
+{%- if needs_limit %}
+{% call ui.dialog("limit-dialog", "Approve a higher limit", (view.calls_used | count) ~ " of " ~ (view.call_limit | count) ~ " calls used. Enter a limit above " ~ (view.call_limit | count) ~ "; the batch then resumes.") %}
+<form method="post" action="/batches/{{ bid }}/resume">
+  {{ ui.csrf_field() }}
+  <div class="dialog__body stack stack--lg">
+    {%- if dialog_error %}
+    {{ ui.error_banner(dialog_error, role="alert" if dialog_error.banner == "error" else "status") }}
+    {%- endif %}
+    <dl class="dl dl--wide">
+      <dt>Batch</dt><dd>{{ view.name }}</dd>
+      <dt>Job ID</dt><dd class="mono break-all">{{ panel.job_id }}</dd>
+      <dt>Plan hash</dt><dd class="mono break-all">{{ panel.plan_sha256 }}</dd>
+    </dl>
+    <div class="stack stack--sm">
+      <div class="grid-2">
+        <div class="field">
+          <label class="label" for="limit-call-limit">New call limit</label>
+          <input class="input" id="limit-call-limit" name="call_limit" type="text" inputmode="numeric" autocomplete="off" required autofocus
+                 value="{{ limit_value }}" aria-describedby="limit-call-limit-help">
+          <p class="hint tabular" id="limit-call-limit-help">Must be above {{ view.call_limit | count }}.</p>
+        </div>
+        {{ ov.workers_field("limit-workers", workers, "limit-workers-help") }}
+      </div>
+      <p class="hint" id="limit-workers-help">Workers: units processed at once. Not part of the plan.</p>
+      <p class="text-body-sm text-muted">The limit covers every call, including retries, repairs and resumes. If it is reached, the batch stops and finished units are kept.</p>
+      <p class="text-body-sm text-muted">Unfinished units rerun; finished and failed sources are kept.</p>
+    </div>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close>Cancel</button>
+    <button type="submit" class="btn btn--primary">Approve and resume</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+{% endblock %}
+
+{% block scripts %}<script src="/static/overview.js"></script>{% endblock %}

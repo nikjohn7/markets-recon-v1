@@ -1,0 +1,102 @@
+{#- Batches home. Context: rows (routes_batches.HomeRow), busy_rows, busy_title, busy_detail. -#}
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% set nav = "batches" %}
+{% block title %}Batches — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/batches.css">{% endblock %}
+{% block content %}
+<div class="row gap-md">
+  <h1 class="page-header__title">Batches</h1>
+  {%- if rows %}<span class="text-body-md text-muted tabular">{{ plural(rows | length, "batch", "batches") }}</span>{% endif %}
+</div>
+
+{%- if busy_rows %}
+{%- set notes = [] %}
+{%- for row in busy_rows %}
+  {%- if row.label %}{% set _ = notes.append(row.name ~ " keeps its last known status, " ~ row.label ~ ", until the other process ends.") %}
+  {%- else %}{% set _ = notes.append(row.name ~ " shows its status when the other process ends.") %}{% endif %}
+{%- endfor %}
+{{ ui.banner("info", busy_title, busy_detail, note=notes | join(" ")) }}
+{%- endif %}
+
+{%- if not rows %}
+<div class="card empty stack stack--md home-empty">
+  <p class="text-body-lg">No batches yet. Start one with a source CSV and its files.</p>
+  <p><a class="btn btn--primary" href="/batches/new">{{ ui.icon("add") }}New batch</a></p>
+</div>
+{%- else %}
+<div class="table-wrap">
+  <div class="table-scroll">
+    <table class="table home-table">
+      <caption class="sr-only">Batches, newest first</caption>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          <th scope="col" aria-sort="descending">Created</th>
+          <th scope="col" class="num">Units (documents)</th>
+          <th scope="col">Status</th>
+          <th scope="col">Progress</th>
+          <th scope="col" class="num">Results</th>
+          <th scope="col" class="num">Needs review</th>
+          <th scope="col" class="num">Failures</th>
+          <th scope="col">Summaries</th>
+        </tr>
+      </thead>
+      <tbody>
+        {%- for row in rows %}
+        <tr{% if row.kind == "old_plan" %} class="home-row--muted"{% endif %}>
+          <td>
+            <div class="stack stack--xs">
+              <a class="link font-medium focus-inset" href="{{ row.href }}">{{ row.name }}</a>
+              {%- if row.kind != "ok" and row.job_id %}<span class="text-body-sm text-muted">Job <span class="mono">{{ row.job_id | short_job }}</span></span>{% endif %}
+            </div>
+          </td>
+          <td class="nowrap tabular">{{ row.created_at | date }}</td>
+          <td class="num">{% if row.units %}{{ row.units | count }} ({{ row.documents | count }}){% else %}—{% endif %}</td>
+          {%- if row.kind == "old_plan" %}
+          <td colspan="2">
+            <p class="row row--start gap-xs text-body-md home-status-message">
+              <span class="text-amber">{{ ui.icon("warning") }}</span>
+              <span>This plan was made by an older version. Build a new plan.</span>
+            </p>
+          </td>
+          {%- elif row.kind == "error" %}
+          <td colspan="2">
+            <div class="row row--start gap-xs text-body-md home-status-message">
+              <span class="text-error">{{ ui.icon("error") }}</span>
+              <div class="stack stack--xs home-cell-text">
+                <span class="font-medium">{{ row.error.title }}</span>
+                {%- if row.error.message %}<span class="truncate home-line" title="{{ row.error.message }}">{{ row.error.message }}</span>{% endif %}
+              </div>
+            </div>
+          </td>
+          {%- else %}
+          <td>
+            {%- if row.label %}
+            <div class="stack stack--xs home-cell-text">
+              {{ ui.chip(row.label, row.colour) }}
+              {%- if row.line %}<span class="text-body-sm text-muted truncate home-line" title="{{ row.line }}">{{ row.line }}</span>{% endif %}
+            </div>
+            {%- else %}—{% endif %}
+          </td>
+          <td>
+            {%- if row.progress %}
+            <div class="row gap-sm home-progress">
+              {{ ui.progress_bar(row.progress[0], row.progress[1]) }}
+              <span class="text-body-sm tabular nowrap">{{ row.progress[0] | count }} of {{ row.progress[1] | count }} units</span>
+            </div>
+            {%- else %}—{% endif %}
+          </td>
+          {%- endif %}
+          <td class="num">{{ row.results | count }}</td>
+          <td class="num">{{ row.needs_review | count }}</td>
+          <td class="num">{{ row.failures | count }}</td>
+          <td>{{ row.summaries | dash }}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{%- endif %}
+{% endblock %}

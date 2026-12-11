@@ -1,0 +1,117 @@
+{#- Parts of the batch overview. Import with {% import "overview_macros.html" as ov %}.
+    `panel` is overview.plan_panel(...); rows are overview.UnitRow. -#}
+{% import "_macros.html" as ui %}
+
+{#- Companion groups: from group notes, from the group column, or none. -#}
+{% macro companion_groups(panel, short=False) -%}
+{%- set grouping = panel.grouping -%}
+{%- if grouping is none -%}None
+{%- elif grouping.column -%}{{ grouping.groups | count }}, from the group column
+{%- elif short -%}{{ grouping.groups | count }}, from group notes · Receipt: {{ plural(grouping.warnings, "warning") }}
+{%- else -%}From group notes (<span class="mono">{{ grouping.notes }}</span>)
+<span class="block-detail text-muted">Request hash <span class="mono">{{ grouping.request_sha256 | short_hash }}</span> · 1 call approved · Receipt: {{ plural(grouping.groups, "companion group") }}, {{ plural(grouping.warnings, "warning") }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{#- Stage, family, model and effort of each model stage. -#}
+{% macro stage_table(panel, id) -%}
+<details class="details ov-stages">
+  <summary aria-controls="{{ id }}">{{ ui.icon("expand_more") }}<span>Production defaults. Expand to see each stage's model.</span></summary>
+  <div class="table-wrap mt-sm" id="{{ id }}">
+    <table class="table">
+      <caption class="sr-only">Stage, model family, model and effort for each stage of this plan</caption>
+      <thead><tr><th scope="col">Stage</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+      <tbody>
+        {%- for row in panel.stages %}
+        <tr><td>{{ row.stage }}</td><td>{{ row.family }}</td><td class="mono">{{ row.model }}</td><td>{{ row.effort }}</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+{%- endmacro %}
+
+{#- The frozen plan: identity, scope, inputs, grouping, outputs, model access, stages. -#}
+{% macro plan_details(panel, view, stage_id="stage-list") -%}
+<dl class="dl dl--wide">
+  <dt>Job ID</dt><dd class="mono break-all">{{ panel.job_id }}</dd>
+  <dt>Plan hash</dt><dd class="mono">{{ panel.plan_sha256 | short_hash }}</dd>
+  <dt>Plan frozen</dt><dd class="tabular">{{ view.frozen_at | datetime }}</dd>
+  <dt>Scope</dt><dd class="tabular">{{ panel.units_text }}<span class="block-detail text-muted">{{ panel.scope_detail }}</span></dd>
+  <dt>Source CSV</dt><dd class="tabular"><span class="mono">{{ panel.source_csv }}</span>, {{ plural(panel.rows, "row") }}<span class="block-detail text-muted">{{ panel.files_detail }}</span></dd>
+  <dt>Companion groups</dt><dd class="tabular">{{ companion_groups(panel) }}</dd>
+  <dt>Outputs</dt><dd>{{ panel.outputs }}</dd>
+</dl>
+<div class="stack stack--sm">
+  <h3 class="text-headline-sm">Model access</h3>
+  {{ ui.model_access_readonly(view.model_access) }}
+</div>
+{{ stage_table(panel, stage_id) }}
+{%- endmacro %}
+
+{#- Workers field. -#}
+{% macro workers_field(id, value, describedby) -%}
+<div class="field">
+  <label class="label" for="{{ id }}">Workers</label>
+  <input class="input input--number" id="{{ id }}" name="workers" type="number" min="1" max="32" step="1" value="{{ value }}" required aria-describedby="{{ describedby }}">
+</div>
+{%- endmacro %}
+
+{#- Unit filter buttons: All, then each unit state; states with no units are hidden. -#}
+{% macro unit_filters(rows, counts, states) -%}
+<div class="segmented" role="group" aria-label="Filter units" data-unit-filters>
+  <button type="button" class="segmented__btn focus-inset" aria-pressed="true" data-filter="all">All&nbsp;<span data-filter-count="all">{{ rows | length | count }}</span></button>
+  {%- for state, (label, colour) in states.items() %}
+  <button type="button" class="segmented__btn focus-inset" aria-pressed="false" data-filter="{{ state }}"{% if not counts[state] %} hidden{% endif %}>{{ label }}&nbsp;<span data-filter-count="{{ state }}">{{ counts[state] | count }}</span></button>
+  {%- endfor %}
+</div>
+{%- endmacro %}
+
+{#- Units table with status, step, calls, duration and reason. -#}
+{% macro units_table(rows, counts, states, show_step=True, running=False) -%}
+<section class="stack stack--md" aria-labelledby="units-heading">
+  <div class="row row--between">
+    <h2 class="text-headline-md" id="units-heading">Units</h2>
+    {{ unit_filters(rows, counts, states) }}
+  </div>
+  <div class="table-wrap">
+    <div class="table-scroll">
+      <table class="table" data-units-table>
+        <thead>
+          <tr>
+            <th scope="col">Unit</th><th scope="col">Firm</th><th scope="col">Documents</th><th scope="col">Status</th>
+            {%- if show_step %}<th scope="col">Step</th>{% endif %}
+            <th scope="col" class="num">Calls</th><th scope="col" class="num">Duration</th><th scope="col">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {%- for row in rows %}
+          <tr data-unit="{{ row.unit_id }}" data-status="{{ row.status }}">
+            <td class="mono nowrap">{{ row.unit_id }}</td>
+            <td>{{ row.firm }}</td>
+            <td>{% if row.documents != row.titles %}{{ row.documents }}<span class="sr-only"> ({{ row.titles }})</span>{% else %}{{ row.documents }}{% endif %}</td>
+            <td data-cell="status">{{ ui.chip(row.label, row.colour) }}</td>
+            {%- if show_step %}<td data-cell="step">{{ row.step }}</td>{% endif %}
+            <td class="num" data-cell="calls">{{ row.calls | count }}</td>
+            <td class="num nowrap" data-cell="duration">{{ row.duration | duration }}</td>
+            <td data-cell="reason">{{ row.reason }}</td>
+          </tr>
+          {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-footer text-body-sm">
+      <span data-unit-footer>Showing {{ rows | length | count }} of {{ plural(rows | length, "unit") }}.</span>
+      {%- if running %}<span>Step is the call each running unit is making now; — when there is no current call.</span>{% endif %}
+    </div>
+  </div>
+</section>
+{%- endmacro %}
+
+{#- One count: a big number and its label. -#}
+{% macro count_stat(value, label, key=None, hidden=False) -%}
+<div class="stat"{% if key %} data-count-stat="{{ key }}"{% endif %}{% if hidden %} hidden{% endif %}>
+  <span class="stat__value"{% if key %} data-count="{{ key }}"{% endif %}>{{ value | count }}</span>
+  <span class="stat__label">{{ label }}</span>
+</div>
+{%- endmacro %}

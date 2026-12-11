@@ -1,0 +1,35 @@
+/* Batch overview: plan panel grid, counts, resume form. Tokens come from app.css. */
+
+.ov-plan-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--space-xl);
+  align-items: start;
+}
+
+.ov-plan-grid .dl--wide,
+.dialog .dl--wide { row-gap: var(--space-sm); }
+
+.block-detail { display: block; font-size: 12px; line-height: 16px; }
+
+.ov-limit { align-items: baseline; }
+
+.ov-stages > summary .icon { transition: transform 150ms ease; }
+.ov-stages[open] > summary .icon,
+.details[open] > summary .icon { transform: rotate(180deg); }
+
+.ov-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xl);
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--outline-variant);
+}
+
+.ov-counts .stat { min-width: 64px; max-width: 220px; }
+
+.ov-resume-form { align-items: flex-end; flex-wrap: wrap; }
+
+@media (max-width: 960px) {
+  .ov-plan-grid { grid-template-columns: minmax(0, 1fr); }
+}

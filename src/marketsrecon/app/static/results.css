@@ -1,0 +1,39 @@
+/* Results, evidence panel, failures and document pages. Tokens come from app.css. */
+
+.results-toolbar { flex-wrap: wrap; }
+.results-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin: 0; }
+.results-filters__select { width: auto; min-width: 128px; height: 32px; }
+.results-filters .search { height: 32px; }
+
+.results-sort { display: inline-flex; align-items: center; gap: var(--space-xs); color: inherit; }
+.results-sort:hover { color: var(--on-surface); text-decoration: underline; }
+
+.results-table td { vertical-align: top; }
+.results-evidence { max-width: 420px; }
+.results-evidence__quote { max-width: 420px; color: var(--on-surface); }
+.results-evidence__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-xs); }
+.results-evidence__meta .link { display: inline-flex; align-items: center; gap: var(--space-xs); }
+
+.results-pager .disabled { opacity: 1; color: var(--on-surface-variant); cursor: default; }
+.results-pager [aria-current="page"] { background: var(--primary-container); color: var(--on-surface); }
+
+.results-empty { align-items: center; }
+
+.results-panel { position: sticky; top: var(--space-lg); max-height: calc(100vh - 32px); overflow-y: auto; }
+.results-panel__facts { flex-wrap: wrap; margin-top: var(--space-sm); }
+.results-panel__footer { padding: var(--space-lg) var(--space-xl); border-top: 1px solid var(--outline-variant); }
+.results-reasons { list-style: none; margin: 0; padding: 0; }
+.results-reason { display: grid; grid-template-columns: 104px 1fr; gap: var(--space-sm); align-items: start; }
+.evidence-card__facts { list-style: none; margin: 0; padding: 0; }
+
+.results-total th, .results-total td { font-weight: 500; color: var(--on-surface); border-top: 1px solid var(--outline-variant); }
+.results-dropped { align-items: start; }
+
+.document-view { margin: 0; font-family: inherit; }
+.document-view__mark { background: var(--review-amber-container); color: var(--on-review-amber-container); border-radius: var(--radius-sm); }
+
+@media (max-width: 1100px) {
+  .split { flex-direction: column; }
+  .results-panel { position: static; width: 100%; max-height: none; }
+  .results-dropped { grid-template-columns: 1fr; }
+}

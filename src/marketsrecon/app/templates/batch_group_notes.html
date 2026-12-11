@@ -1,0 +1,228 @@
+{#- Group notes: notes, grouping request with its 1-call approval, resolved groups, Build plan.
+    Context from routes_batches._notes_context. -#}
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+{% import "_batches_macros.html" as bm %}
+{% set nav = "batches" %}
+{% block title %}Group notes — {{ record.name }} — Markets Recon{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/batches.css">{% endblock %}
+{% block content %}
+{%- set g = grouping %}
+<div class="stack stack--sm">
+  <p><a class="btn btn--text" href="/batches/{{ bid }}/setup">{{ ui.icon("arrow_back") }}New batch</a></p>
+  <h1 class="page-header__title">Group notes</h1>
+  <p class="page-header__meta tabular">{{ record.name }} · {% if report.csv_present %}<span class="mono">sources.csv</span>, {{ plural(report.csv_rows, "row") }}{% else %}No source CSV uploaded{% endif %}</p>
+  <p class="text-body-md">Upload the notes and preview the grouping request. Approve 1 call to resolve it, check the resolved groups, then build the plan.</p>
+</div>
+
+{%- if error %}{{ ui.error_banner(error, role="alert" if error.banner == "error" else "status") }}{% endif %}
+{%- if g.state == "error" %}{{ ui.banner("error", "The grouping request cannot be read.", g.error) }}{% endif %}
+
+<ol class="notes-steps">
+  {#- Step 1: notes -#}
+  <li>
+    <section class="card stack stack--lg" aria-labelledby="step-notes">
+      <form class="stack stack--lg" method="post" action="/batches/{{ bid }}/group-notes" enctype="multipart/form-data">
+        {{ ui.csrf_field() }}
+        <div class="row row--between gap-md">
+          <div class="row gap-md">
+            <h2 class="section-title" id="step-notes">1. Notes</h2>
+            {%- if g.notes_lines %}{{ ui.chip("Done", "finished") }}{% endif %}
+          </div>
+          <button class="btn {% if g.state in ('none', 'notes') %}btn--primary{% else %}btn--secondary{% endif %}" type="submit">Preview grouping</button>
+        </div>
+        <fieldset class="fieldset">
+          <legend class="legend">Notes file</legend>
+          <div class="setup-file row row--between gap-md">
+            <div class="row gap-sm">
+              <span class="text-muted">{{ ui.icon("description", 20) }}</span>
+              {%- if g.notes_lines %}
+              <span class="mono">group-notes.txt</span>
+              <span class="text-body-sm text-muted tabular">{{ plural(g.notes_lines | length, "line") }}</span>
+              {%- else %}
+              <span class="text-body-md text-muted">No notes uploaded.</span>
+              {%- endif %}
+            </div>
+            <div>
+              <input class="sr-only" id="notes-file" name="notes" type="file" accept=".txt,text/plain">
+              <label class="btn btn--secondary btn--compact file-label" for="notes-file">{% if g.notes_lines %}Replace{% else %}Choose file{% endif %}<span class="sr-only"> notes file</span></label>
+            </div>
+          </div>
+          <p class="hint">One grouping instruction per line, in plain text (UTF-8). Replacing the notes needs a new preview and approval.</p>
+        </fieldset>
+        {%- if not g.notes_lines %}
+        <div class="field">
+          <label class="label" for="notes-text">Or write the notes</label>
+          <textarea class="textarea" id="notes-text" name="notes_text" rows="4"></textarea>
+        </div>
+        {%- endif %}
+      </form>
+      {%- if g.notes_lines %}
+      <div class="stack stack--sm">
+        <blockquote class="notes-quote">{{ g.notes_lines[0] }}</blockquote>
+        {%- if g.notes_lines | length > 1 %}
+        <details class="details">
+          <summary>{{ ui.icon("expand_more") }}Show all {{ plural(g.notes_lines | length, "line") }}</summary>
+          <ol class="notes-lines text-body-md">
+            {%- for line in g.notes_lines %}<li>{{ line }}</li>{% endfor %}
+          </ol>
+        </details>
+        {%- endif %}
+      </div>
+      {%- endif %}
+      {%- if (g.notes_lines or g.request) and g.state != "resolving" %}
+      <div class="row gap-sm">
+        <button type="button" class="btn btn--secondary btn--compact" data-dialog-open="remove-notes-dialog" aria-haspopup="dialog">Remove group notes</button>
+        <p class="text-body-sm text-muted">Build the plan without notes. Companion groups can still come from the CSV's group column.</p>
+      </div>
+      {%- endif %}
+    </section>
+  </li>
+
+  {#- Step 2: preview (offline) and approval of 1 call -#}
+  <li>
+    <section class="card stack stack--lg" aria-labelledby="step-request">
+      <div class="row gap-md">
+        <h2 class="section-title" id="step-request">2. Grouping request</h2>
+        {%- if g.state == "resolving" %}{{ ui.chip("Running", "running") }}
+        {%- elif g.state in ("resolved", "failed") %}{{ ui.chip("Done", "finished") }}
+        {%- elif g.state == "previewed" %}{{ ui.chip("Awaiting approval", "neutral") }}{% endif %}
+      </div>
+      {%- if not g.request %}
+      <p class="text-body-md text-muted">Preview the grouping to see the request. The preview runs offline.</p>
+      {%- else %}
+      {%- set settings = g.request.settings %}
+      {%- set family = "GPT" if settings.engine == "codex" else "Claude" if settings.engine == "claude" else settings.engine %}
+      {%- set cli = "Codex CLI" if settings.engine == "codex" else "Claude CLI" if settings.engine == "claude" else settings.engine ~ " CLI" %}
+      <div class="grid-2 notes-request">
+        <div class="stack stack--md">
+          <h3 class="text-label-lg">Preview</h3>
+          <p class="text-body-sm text-muted">The preview runs offline. No call is made until you approve.</p>
+          <dl class="dl dl--wide">
+            <dt>Job ID</dt><dd class="mono break-all">{{ g.request.job_id }}</dd>
+            <dt>Request hash</dt><dd class="mono">{{ g.request.sha256 | short_hash }}</dd>
+            <dt>Sources</dt><dd class="tabular">{{ g.request.manifest.sources | length | count }}</dd>
+            <dt>Notes</dt><dd><span class="mono">group-notes.txt</span>, {{ plural(g.notes_lines | length, "line") }}</dd>
+            <dt>Resolver</dt><dd>{{ family }} · <span class="mono">{{ settings.model }}</span> · {{ settings.effort }} · {{ cli }} (subscription)</dd>
+            <dt>Call limit</dt><dd class="tabular">{{ g.request.call_limit }}</dd>
+          </dl>
+          <p class="text-body-sm">{{ grouping_line }}</p>
+        </div>
+        <div class="stack stack--md">
+          {%- if g.approved %}
+          <h3 class="text-label-lg">Approval</h3>
+          <dl class="dl dl--wide">
+            <dt>Request hash</dt><dd class="mono break-all">{{ g.request.sha256 }}</dd>
+            <dt>Call limit</dt><dd>1 call approved</dd>
+            <dt>Calls</dt><dd class="tabular">{% if g.calls_used is none %}—{% else %}{{ g.calls_used | count }} of 1 call used{% endif %}</dd>
+          </dl>
+          {%- else %}
+          <h3 class="text-label-lg" id="approve-title">Approve 1 call</h3>
+          <p class="text-body-sm text-muted">The approval binds this job, this request hash and a call limit of 1.</p>
+          <dl class="dl dl--wide">
+            <dt>Job ID</dt><dd class="mono break-all">{{ g.request.job_id }}</dd>
+            <dt>Request hash</dt><dd class="mono break-all">{{ g.request.sha256 }}</dd>
+            <dt>Call limit</dt><dd>1</dd>
+          </dl>
+          <form method="post" action="/batches/{{ bid }}/group-notes/approve">
+            {{ ui.csrf_field() }}
+            <input type="hidden" name="request_sha256" value="{{ g.request.sha256 }}">
+            <button class="btn btn--primary" type="submit">Approve 1 call and resolve</button>
+          </form>
+          {%- endif %}
+        </div>
+      </div>
+      {%- endif %}
+    </section>
+  </li>
+
+  {#- Step 3: resolved groups (receipt) and Build plan -#}
+  <li>
+    <section class="card stack stack--lg" aria-labelledby="step-groups">
+      <div class="stack stack--xs">
+        <div class="row gap-md">
+          <h2 class="section-title" id="step-groups">3. Resolved groups</h2>
+          {%- if g.state == "resolving" %}{{ ui.chip("Running", "running") }}
+          {%- elif g.state == "resolved" %}{{ ui.chip("Done", "finished") }}
+          {%- elif g.state == "failed" %}{{ ui.chip("Failed", "failed") }}{% endif %}
+        </div>
+        {%- if g.state == "resolved" %}
+        <p class="text-body-md tabular">{{ plural(g.groups | length, "companion group") }} ({{ plural(g.grouped_documents, "document") }}) · {{ plural(g.binding.warnings | length, "warning") }}</p>
+        <p class="text-body-sm text-muted">{% if report.has_group_column %}Membership agrees with the <span class="mono">group</span> column in <span class="mono">sources.csv</span>. {% endif %}Documents are read in source CSV order within each group.</p>
+        {%- endif %}
+      </div>
+
+      {%- if g.state == "resolving" %}
+      <p class="text-body-md" data-reload-after="5" aria-live="polite">Resolving the group notes. This page updates when the call ends.</p>
+      {%- elif g.state == "failed" %}
+      {{ ui.banner("error", "Grouping stopped. The plan cannot use these notes.", g.error, role="alert",
+                   note="An unmatched note, a dropped source, or a group that disagrees with the group column stops the grouping. Fix group-notes.txt or sources.csv, then preview again.") }}
+      {%- elif g.state == "resolved" %}
+      {%- if g.binding.warnings %}
+      <ul class="issue-list">
+        {%- for warning in g.binding.warnings %}
+        <li class="issue issue--warning"><span class="issue__icon">{{ ui.icon("warning", 20) }}</span><p><span class="issue__prefix">Warning:</span> {{ warning }}</p></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+      {%- if g.groups %}
+      <div class="table-wrap">
+        <div class="table-scroll">
+          <table class="table table--top">
+            <caption class="sr-only">Resolved companion groups</caption>
+            <thead>
+              <tr>
+                <th scope="col">Unit in the plan</th>
+                <th scope="col">Firm</th>
+                <th scope="col">Documents</th>
+              </tr>
+            </thead>
+            <tbody>
+              {%- for row in g.groups %}
+              <tr>
+                <td class="mono">{{ row.unit_id }}</td>
+                <td>{{ row.firm }}</td>
+                <td><ol class="notes-docs">{% for title in row.titles %}<li>{{ title }}</li>{% endfor %}</ol></td>
+              </tr>
+              {%- endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {%- endif %}
+      {%- else %}
+      <p class="text-body-md text-muted">Resolved groups appear here after the approved call.</p>
+      {%- endif %}
+
+      <form class="row row--end gap-md setup-actions" method="post" action="/batches/{{ bid }}/plan">
+        {{ ui.csrf_field() }}
+        <input type="hidden" name="return_to" value="group-notes">
+        {%- if plan_reason %}
+        <p class="disabled-reason" id="build-plan-reason">{{ plan_reason }}</p>
+        <button class="btn btn--primary" type="submit" disabled aria-describedby="build-plan-reason">Build plan</button>
+        {%- elif g.state == "resolved" %}
+        <p class="text-body-sm text-muted" id="build-plan-note">The plan will have {{ plural(g.units, "unit") }} ({{ plural(g.request.manifest.sources | length, "document") }}): {{ g.standalone | count }} standalone and {{ plural(g.groups | length, "companion group") }}. It binds this grouping receipt.</p>
+        <button class="btn btn--primary" type="submit" aria-describedby="build-plan-note">Build plan</button>
+        {%- else %}
+        <button class="btn btn--primary" type="submit">Build plan</button>
+        {%- endif %}
+      </form>
+    </section>
+  </li>
+</ol>
+{%- if (g.notes_lines or g.request) and g.state != "resolving" %}
+{% call ui.dialog("remove-notes-dialog", "Remove group notes?", "The notes, the grouping request and any resolved groups are set aside, and the plan is built without them. To group by notes again, upload them and resolve them again.") %}
+<form method="post" action="/batches/{{ bid }}/group-notes/remove">
+  {{ ui.csrf_field() }}
+  <div class="dialog__body">
+    <p class="text-body-md">Nothing is deleted. A grouping call already made stays recorded with the set-aside notes.</p>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close autofocus>Keep notes</button>
+    <button type="submit" class="btn btn--primary">Remove group notes</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
+{% endblock %}
+{% block scripts %}<script src="/static/batches.js"></script>{% endblock %}
