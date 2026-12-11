@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import pypdfium2
 import pytest
 
 from marketsrecon import batch, batch_plan, ingest, run
@@ -107,8 +108,7 @@ def test_reconcile_call_allowance_scales_with_sources(tmp_path, count, requests)
     assert batch_plan.reconcile_call_allowance(manifest, replace(settings, reconcile_near_leaf=False)) == 0
 
 
-
-def test_proposed_call_limit_counts_engine_text_chunks_and_paired_pdfs(tmp_path):
+def test_proposed_call_limit_counts_text_chunks_and_keeps_unreadable_pdf(tmp_path):
     source_csv = _source_csv(tmp_path)
     paragraph = "A synthetic paragraph about example markets. " * 50 + "\n\n"
     (source_csv.parent / "text" / "report.md").write_text(paragraph * 25, encoding="utf-8")
@@ -117,6 +117,25 @@ def test_proposed_call_limit_counts_engine_text_chunks_and_paired_pdfs(tmp_path)
     assert batch_plan.source_chunk_count(source, ingest.WHOLE_DOCUMENT_TEXT_LAYOUT) == 2
     manifest = batch_plan.freeze_manifest(source_csv)
     assert batch_plan.proposed_call_limit(manifest, 1, 6) == 1 + 20 * (2 + 1) + 6
+
+
+@pytest.mark.parametrize(("pages", "bound"), [(1, 1), (8, 4), (9, 5)])
+def test_proposed_call_limit_covers_separate_runs_and_full_pdf_chunks(tmp_path, pages, bound):
+    source_csv = _source_csv(tmp_path)
+    path = source_csv.parent / "pdf" / "report.pdf"
+    with pypdfium2.PdfDocument.new() as document:
+        for _ in range(pages):
+            document.new_page(612, 792).close()
+        document.save(path)
+
+    manifest = batch_plan.freeze_manifest(source_csv)
+    proposal = batch_plan.proposed_call_limit(manifest, 1, 6)
+    assert proposal == 1 + 20 * (1 + bound) + 6
+    alternating = tuple(range(1, pages + 1, 2))
+    assert len(ingest._flagged_pdf_chunks(path, alternating)) == bound
+    consecutive = tuple(range(1, pages + 1))
+    assert len(ingest._flagged_pdf_chunks(path, consecutive)) <= bound
+
 
 def test_plan_command_shows_every_effective_setting(tmp_path, capsys):
     assert batch_cli(["plan", "--sources", str(_sources(tmp_path, 2)), "--job-dir", str(tmp_path / "job")]) == 0

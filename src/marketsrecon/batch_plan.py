@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
 
+import pdfplumber
+
 from marketsrecon import ingest, provenance, run
 from marketsrecon.engine_settings import resolve_engine_settings
 from marketsrecon.llm import ENGINE_CONFIGS
@@ -26,7 +28,7 @@ DEFAULT_RECONCILE_EFFORT = "medium"
 # Near-leaf allowance: one request per four sources, two passes, each with up to two repairs.
 RECONCILE_REPAIR_ATTEMPTS = 2
 RECONCILE_SOURCES_PER_ALLOWANCE = 4
-# Proposed extraction calls for each text chunk and for each paired PDF, which
+# Proposed extraction calls for each text or paired PDF chunk, which
 # covers the analysis, checker, arbiter, visual, evidence and repair calls.
 CALLS_PER_CHUNK = 20
 
@@ -415,20 +417,32 @@ def source_chunk_count(source: FrozenSource, text_layout: str = ingest.DEFAULT_T
     return len(ingest._text_chunks(Path("snapshot.txt"), text, blocks, text_layout))
 
 
+def _pdf_chunk_bound(pdf_file: FrozenFile | None) -> int:
+    """Bound flagged runs without extracting text or graphics during planning."""
+    if pdf_file is None:
+        return 0
+    try:
+        # Enumerate physical pages with the same parser as the inventory.
+        with pdfplumber.open(pdf_file.path) as pdf:
+            pages = len(pdf.pages)
+    except Exception:
+        # A malformed PDF can fail in the parser or in page construction.
+        # Keep the source in the plan so ingest records its failure.
+        return 1
+    # Consecutive chunk starts require a full chunk or an intervening
+    # unflagged page. Alternating flags attain the bound for sizes >= 2.
+    spacing = min(2, ingest.PDF_PAGE_CHUNK_SIZE)
+    return max(1, ceil(pages / spacing))
+
+
 def proposed_call_limit(
     manifest: FrozenManifest, grouping_calls: int, reconcile_calls: int = 0,
     text_layout: str = ingest.DEFAULT_TEXT_LAYOUT,
 ) -> int:
-    """Propose CALLS_PER_CHUNK calls per Markdown text chunk under the frozen text
-    layout, plus CALLS_PER_CHUNK for each source with a paired PDF, plus the
-    grouping and reconciliation calls.
-
-    The paired PDF's flagged pages are chosen by an inventory scan at ingest, so
-    the plan allows one page chunk per paired PDF rather than scanning offline.
-    """
+    """Allow for text chunks, the maximum flagged PDF chunks, grouping and reconciliation."""
     per_source = 0
     for source in manifest.sources:
-        chunks = source_chunk_count(source, text_layout) + (source.pdf_file is not None)
+        chunks = source_chunk_count(source, text_layout) + _pdf_chunk_bound(source.pdf_file)
         per_source += CALLS_PER_CHUNK * chunks
     return grouping_calls + per_source + reconcile_calls
 

@@ -7,8 +7,10 @@ import os
 import selectors
 import signal
 import subprocess
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -263,27 +265,59 @@ def _drain_after_stop(pipe, buffer: bytearray) -> None:
         buffer.extend(data)
 
 
+@contextmanager
+def _defer_launch_interrupt() -> Iterator[None]:
+    """Let the worker register its new process group before handling a stop."""
+    if threading.current_thread() is not threading.main_thread() or (
+        signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+    ):
+        yield
+        return
+
+    # Blocking SIGINT with a signal mask would also block it in the CLI.
+    interrupted = False
+
+    def defer(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGINT, defer)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if interrupted:
+            raise KeyboardInterrupt
+
+
 def run_cli(command: list[str], *, engine: str, cwd=None, env=None, launch=None, on_start=None,
             stdin_prompt: str | None = None) -> subprocess.CompletedProcess[str]:
     """Run a prepared CLI command with optional UTF-8 stdin and an isolated process group."""
     watchdog = _ProgressWatchdog(engine, time.monotonic())
     payload = stdin_prompt.encode("utf-8") if stdin_prompt is not None else b""
     launch = launch or subprocess.Popen
-    process = launch(command, cwd=cwd, env=env, text=False, start_new_session=True,
-                     stdin=subprocess.PIPE if stdin_prompt is not None else subprocess.DEVNULL,
-                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stdout, stderr = bytearray(), bytearray()
     observer = _group_observer
+    process = None
+    stopped = False
     try:
-        if observer is not None:
-            observer(process.pid, True)
+        with _defer_launch_interrupt():
+            process = launch(command, cwd=cwd, env=env, text=False, start_new_session=True,
+                             stdin=subprocess.PIPE if stdin_prompt is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if observer is not None:
+                observer(process.pid, True)
         if on_start is not None:
             on_start(process.pid)
         _exchange(process, payload, watchdog, stdout, stderr)
+        stopped = True
     except BaseException as error:
+        if process is None:
+            raise
         elapsed = time.monotonic() - watchdog.start
         try:
             _stop_process(process)
+            stopped = True
             _drain_after_stop(process.stdout, stdout)
             _drain_after_stop(process.stderr, stderr)
         except (OSError, subprocess.TimeoutExpired) as cleanup_error:
@@ -299,10 +333,12 @@ def run_cli(command: list[str], *, engine: str, cwd=None, env=None, launch=None,
             pass
         raise
     finally:
-        for pipe in (process.stdin, process.stdout, process.stderr):
-            if pipe is not None:
-                pipe.close()
-        if observer is not None:
-            observer(process.pid, False)
+        if process is not None:
+            for pipe in (process.stdin, process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+            # Leave the group visible to the coordinator if local cleanup failed.
+            if stopped and observer is not None:
+                observer(process.pid, False)
     return subprocess.CompletedProcess(command, process.returncode, stdout.decode("utf-8", errors="replace"),
                                        stderr.decode("utf-8", errors="replace"))

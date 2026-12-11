@@ -18,7 +18,8 @@ interpretation.
   take the same option. The matching service parameter is `workers`. The
   default is 3. The value is an execution setting outside the plan hash. Each
   unit, digest, and firm page attempt records it, and batch and summary
-  status show the latest value as `workers`.
+  status show the latest value as `workers`. The writer checks that any
+  supplied worker count is a positive integer before recording the attempt.
 - `marketsrecon.batch_workers` runs items under the one process that holds
   the job's writer lock. That process begins each attempt, captures its
   inputs, reserves and finishes every model call, verifies the outputs, and
@@ -33,31 +34,30 @@ interpretation.
   one request at a time, so no call starts once the limit is exhausted. Batch
   and summary dispatch now select an attempt's calls by attempt, because
   concurrent attempts interleave in the call ledger.
-- Reconciliation, export, and the binder still run once, after every item
-  finishes. Units are read in manifest order and digests and pages in plan
-  order, so results do not depend on N or on completion order.
+- Reconciliation and any selected export or binder stage run once after
+  their inputs are complete. Units are read in manifest order and digests
+  and pages in plan order, so results do not depend on N or completion order.
 - When an item fails, no new item starts. Items already running finish and
   seal, and then the first failure is raised. Ctrl-C, or an interrupt raised
   in any worker, stops every worker. Each worker runs in its own process
   group, so the coordinator interrupts it once. The worker records its
   interrupted model call and exits within a grace period, after which it is
-  killed. Each worker reports the process group of every model CLI it
-  starts and stops, through the transport's process-group observer, in slots
-  the coordinator reads. When a worker exits, including when it is killed at
-  the end of the grace period, the coordinator kills every CLI process group
-  the worker still reports, so no call continues outside the job's call
-  accounting. Its attempt is marked interrupted. A worker whose coordinator exits
-  interrupts its own model call, which stops the model CLI, and exits. Resume
-  reuses sealed units and restarts interrupted ones in new attempts, as
-  before.
-- The proposed call limit allows 20 calls for each Markdown text chunk that
-  the engine's chunker makes under the plan's frozen text layout, plus 20 for
-  each source with a paired PDF, plus grouping calls and the reconciliation
-  allowance. A size-based estimate proposed thousands of calls for single
-  documents that used a handful. The paired PDF's pages are chosen by an
-  inventory scan at ingest, so the plan allows one page chunk per paired PDF
-  and stays offline. Text that cannot be read counts as one chunk, because
-  ingest fails it before any model call.
+  killed. Workers defer the stop interrupt during CLI launch until the
+  transport reports the new process group to the coordinator. If local
+  cleanup fails, the group stays registered. When a worker exits, including
+  when it is killed at the end of the grace period, the coordinator kills
+  every CLI process group the worker still reports. Its attempt is marked
+  interrupted. If the coordinator exits, the worker interrupts its own
+  model call, stops the CLI, and exits. Resume reuses sealed units and
+  restarts interrupted ones in new attempts.
+- The proposal allows 20 calls per Markdown chunk under the frozen text
+  layout and per possible flagged PDF chunk, plus grouping and reconciliation
+  calls. Planning counts physical pages offline. Ingest splits flagged pages
+  at gaps and after five consecutive pages. Chunk starts are therefore at
+  least two pages apart. Alternating flagged and unflagged pages give the
+  maximum chunk count, half the page count rounded up. Unreadable text and
+  unreadable or empty PDFs each count as one chunk. Ingest still records
+  source failures.
 - Tests that inspect a fake runner's recorded calls, use threads, or patch
   modules pass `workers=1` or `--workers 1`, so they keep covering the
   one-at-a-time path. Worker processes need a picklable runner.
@@ -85,9 +85,15 @@ until a set number of calls are in flight at once.
    interrupt. The coordinator kills the worker at the end of the grace period
    and then kills the CLI's process group.
 
-`tests/unit/test_batch_foundation.py` checks that a source whose Markdown makes
-two whole-document chunks, with a paired PDF, proposes 20 x (2 + 1) calls
-plus its grouping and reconciliation calls.
+`tests/unit/test_batch_foundation.py` checks the proposal for unreadable
+PDFs and for one, eight, and nine physical pages. It compares the allowance
+with ingest's chunk counts for alternating and consecutive flagged pages.
+
+`tests/unit/test_batch_store.py` checks that invalid worker counts leave no
+attempt and that valid counts survive completion.
+`tests/unit/test_llm_watchdog.py` interrupts a local test process during
+launch and checks registration, cleanup, and the coordinator's ability to
+see a group when a local stop fails.
 
 The documented summary commands run as written, so their test now uses the
 default of three workers. It checks the call ledger rather than the fake
@@ -123,3 +129,21 @@ failed seal is recorded as that item's failure while other running items
 finish, matching one-worker runs, which leave the attempt for recovery. An
 interrupt between starting a worker and registering it now discards that
 worker.
+
+### Follow-up verification on 2026-12-11
+
+- `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` passed
+  all 1,568 tests and 661 subtests after the review fixes.
+- `.venv/bin/python -B scripts/check_installed_package.py` passed with 8 CLI
+  entry points, 396 leaves, 17 asset constants, and 64 provenance inputs.
+- The private engine parity check (`python -m pytest -q`) passed on
+  2026-12-11 with 24 passed and 0 failed.
+- In a stop test, the coordinator interrupted a worker after it started a
+  test CLI and before the launch function returned. The worker registered
+  and stopped the CLI. The coordinator marked the attempt interrupted.
+  A forced kill before the worker can report the PID can still prevent
+  registration.
+- Independent review found no blocking issues and checked all 32,766 page
+  selections for PDFs of one to fourteen pages against the chunk bound.
+  Four synthetic PDFs also exercised planning and ingest together. The
+  nine-page example selected all five odd pages as separate chunks.

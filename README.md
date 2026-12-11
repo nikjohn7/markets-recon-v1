@@ -184,11 +184,13 @@ passing `ExtractionSettings` to `batch.plan`, and are frozen as given.
 - **Binder.** A summary plan that includes the binder formats its Markdown
   with nested bullets, subheadings, and inline code spans by default. Add
   `--no-format-markdown` to turn it off.
-- **Call limit.** The proposed limit allows 20 calls for each Markdown text
-  chunk the engine makes under the plan's text layout, plus 20 for each source
-  with a paired PDF, plus grouping calls and a reconciliation allowance of two
-  passes of near-leaf requests with their repairs, one request for every four
-  sources.
+- **Call limit.** The proposal allows 20 calls per Markdown chunk under the
+  plan's text layout and 20 per possible chunk of flagged PDF pages. For a
+  paired PDF, the plan counts physical pages and allows half that number of
+  chunks, rounded up. For example, a nine-page PDF could have five separate
+  chunks if only the odd pages are flagged. An empty or unreadable PDF counts
+  as one chunk. The proposal also includes grouping calls and two passes of
+  near-leaf requests with repairs, one request per four sources per pass.
 
 The default model transport runs one CLI process per call:
 
@@ -213,10 +215,10 @@ explicit message. Freeze a new plan in a new job directory.
 
 ## Summarize a completed batch
 
-A summary run produces per-source digests, firm pages, and the Word binder
-from a batch's authoritative results. It is a separate run with its own plan,
-approval, and call limit. It never repeats extraction or reconciliation, and
-it never changes the batch's own records. The batch's reconciled results stay
+A summary run produces per-source digests from a batch's authoritative
+results. The plan can also include firm pages and a Word binder. Each summary
+run has its own approval and call limit. It leaves the batch's records intact
+and never repeats extraction or reconciliation. The reconciled results stay
 available for review while summaries are pending.
 
 ### Freeze a summary plan
@@ -284,9 +286,10 @@ interrupted command exits with status 130 and keeps the finished work.
 ```
 
 Summary start and resume take the same `--workers N` option, with the same
-default of three. Up to N digests run at once, and then up to N firm pages.
-The binder is built once, after every firm page is verified. Digest and firm
-page attempts record the worker count, and summary status shows it as
+default of three. Up to N digests run at once, followed by up to N firm pages
+at a time if the plan includes them. When the binder stage is selected, the
+service builds the binder once, after verifying every firm page. Digest and
+firm page attempts record the worker count, and summary status shows it as
 `workers`.
 
 Run status in another terminal to inspect progress offline. Its JSON shows
