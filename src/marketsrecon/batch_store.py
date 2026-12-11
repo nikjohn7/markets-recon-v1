@@ -7,7 +7,7 @@ import os
 import stat
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import get_ident
@@ -25,6 +25,10 @@ ATTEMPT_OUTCOMES = frozenset({"completed", "interrupted", "failed"})
 
 class JobBusy(BatchError):
     """Another process or thread holds the job's writer lock."""
+
+
+def _valid_attempt_workers(workers: object) -> bool:
+    return workers is None or (type(workers) is int and workers >= 1)
 
 
 def _now() -> str:
@@ -118,6 +122,8 @@ class AttemptRecord:
     started_at: str
     ended_at: str | None = None
     error: str | None = None
+    # Worker processes the run used; an execution setting outside the plan hash.
+    workers: int | None = field(default=None, metadata={"record_if_nonempty": True})
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +226,8 @@ class JobStore:
         data = self.read_record(f"attempts/{attempt_id}.json")
         try:
             attempt = AttemptRecord(**data)
-            if attempt.attempt_id != attempt_id or attempt.status not in (ATTEMPT_OUTCOMES | {"running"}):
+            if (attempt.attempt_id != attempt_id or attempt.status not in (ATTEMPT_OUTCOMES | {"running"})
+                    or not _valid_attempt_workers(attempt.workers)):
                 raise ValueError
             return attempt
         except (TypeError, ValueError) as exc:
@@ -323,10 +330,14 @@ class JobWriter(JobStore):
             self.update_state(plan_sha256=plan.sha256)
         return plan
 
-    def begin_attempt(self, stage: str, binding_sha256: str, *, unit_id: str | None = None) -> AttemptRecord:
+    def begin_attempt(
+        self, stage: str, binding_sha256: str, *, unit_id: str | None = None, workers: int | None = None,
+    ) -> AttemptRecord:
         self._require_lock()
+        if not _valid_attempt_workers(workers):
+            raise BatchError("Workers must be a positive integer")
         self.read_state()
-        attempt = AttemptRecord(uuid4().hex, stage, binding_sha256, unit_id, "running", _now())
+        attempt = AttemptRecord(uuid4().hex, stage, binding_sha256, unit_id, "running", _now(), workers=workers)
         self.seal_record(f"attempts/{attempt.attempt_id}.json", attempt)
         return attempt
 

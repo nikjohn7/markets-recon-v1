@@ -12,8 +12,17 @@ from pathlib import Path
 
 from marketsrecon import assemble, ingest, run
 from marketsrecon.batch_dispatch import BatchDispatch, CallRecord, read_calls, verify_call_record
-from marketsrecon.batch_plan import BatchError, BatchPlan, BatchUnit, FrozenFile, FrozenSource, file_sha256
+from marketsrecon.batch_plan import (
+    BatchError,
+    BatchPlan,
+    BatchUnit,
+    FrozenFile,
+    FrozenSource,
+    engine_hashes,
+    file_sha256,
+)
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter, Receipt
+from marketsrecon.batch_workers import EngineCall, PreparedItem
 from marketsrecon.csvio import read_csv
 from marketsrecon.llm import Runner
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
@@ -420,42 +429,60 @@ def _validate_checkpoint(
     return _validate_outputs(store, root, unit, sources, models, artifacts)
 
 
-def execute_unit(
-    writer: JobWriter, plan: BatchPlan, unit: BatchUnit, dispatch: BatchDispatch, *, runner: Runner | None,
-) -> UnitCheckpoint:
-    """Run a new attempt and seal its verified outputs as a unit checkpoint."""
-    attempt = writer.begin_attempt(UNIT_STAGE, plan.sha256, unit_id=unit.unit_id)
-    root = _attempt_root(unit, attempt.attempt_id)
-    by_id = {source.source_id: source for source in plan.manifest.sources}
-    sources = tuple(by_id[source_id] for source_id in unit.source_ids)
-    previous_calls = dispatch.used
-    try:
-        loaded = _capture_sources(writer, root, sources)
-        engine_root = writer.path(root / "engine")
-        context = RecordingContext(
-            attempt.attempt_id, writer.path(root / "model-records"), "run",
+def _run_engine(*, runner: Runner | None, context: RecordingContext, options: dict, **arguments) -> Path:
+    """Run one unit's engine pipeline; this may run in a worker process."""
+    _, _, run_dir = run.run_pipeline(runner=runner, context=context, **arguments, **options)
+    return Path(run_dir)
+
+
+class UnitItem:
+    """Run one unit in a new attempt and seal its verified outputs as a unit checkpoint.
+
+    The coordinating writer captures the unit's inputs, reserves its model
+    calls and validates and seals its outputs. The engine pipeline may run in
+    a worker process.
+    """
+
+    def __init__(self, writer: JobWriter, plan: BatchPlan, unit: BatchUnit, dispatch: BatchDispatch, *, workers: int):
+        self.writer = writer
+        self.plan = plan
+        self.unit = unit
+        self.dispatch = dispatch
+        self.workers = workers
+        by_id = {source.source_id: source for source in plan.manifest.sources}
+        self.sources = tuple(by_id[source_id] for source_id in unit.source_ids)
+
+    def begin(self) -> AttemptRecord:
+        if engine_hashes() != self.plan.implementation:
+            raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
+        return self.writer.begin_attempt(
+            UNIT_STAGE, self.plan.sha256, unit_id=self.unit.unit_id, workers=self.workers,
         )
-        group_map = None if unit.group_id is None else dict.fromkeys(unit.source_ids, unit.group_id)
-        _, _, run_dir = run.run_pipeline(
-            sources=loaded, run_id=attempt.attempt_id, out_root=engine_root,
-            resolved_group_map=group_map, runner=runner, context=dispatch.bind(attempt, context),
-            **plan.settings.pipeline_options(),
+
+    def prepare(self, attempt: AttemptRecord) -> PreparedItem:
+        root = _attempt_root(self.unit, attempt.attempt_id)
+        loaded = _capture_sources(self.writer, root, self.sources)
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), "run")
+        group_map = None if self.unit.group_id is None else dict.fromkeys(self.unit.source_ids, self.unit.group_id)
+        call = EngineCall(_run_engine, {
+            "sources": loaded, "run_id": attempt.attempt_id, "out_root": self.writer.path(root / "engine"),
+            "resolved_group_map": group_map, "options": self.plan.settings.pipeline_options(),
+        }, context)
+        return PreparedItem(call, self.dispatch.reservation(attempt, context))
+
+    def check(self, attempt: AttemptRecord, run_dir: Path) -> tuple[set[Path], tuple[str, ...]]:
+        root = _attempt_root(self.unit, attempt.attempt_id)
+        if run_dir != self.writer.path(root / "engine") / attempt.attempt_id:
+            raise BatchError(f"Engine output directory differs for unit: {self.unit.unit_id}")
+        artifacts = _artifacts(self.writer, root)
+        calls = self.dispatch.attempt_calls(attempt)
+        return artifacts, _validate_checkpoint(self.writer, root, self.unit, self.sources, calls, artifacts)
+
+    def seal(self, attempt: AttemptRecord, checked: tuple[set[Path], tuple[str, ...]]) -> None:
+        artifacts, failed = checked
+        self.writer.seal_receipt(
+            _checkpoint_path(self.unit), kind="unit", binding_sha256=self.plan.sha256, artifacts=artifacts,
+            details={"attempt_id": attempt.attempt_id, "unit_id": self.unit.unit_id,
+                     "source_ids": list(self.unit.source_ids), "failed_source_ids": list(failed)},
         )
-        if run_dir != engine_root / attempt.attempt_id:
-            raise BatchError(f"Engine output directory differs for unit: {unit.unit_id}")
-        artifacts = _artifacts(writer, root)
-        calls = dispatch.unit_calls(attempt, after_sequence=previous_calls)
-        failed = _validate_checkpoint(writer, root, unit, sources, calls, artifacts)
-    except (KeyboardInterrupt, SystemExit):
-        writer.finish_attempt(attempt.attempt_id, "interrupted")
-        raise
-    except Exception as exc:
-        writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
-        raise
-    receipt = writer.seal_receipt(
-        _checkpoint_path(unit), kind="unit", binding_sha256=plan.sha256, artifacts=artifacts,
-        details={"attempt_id": attempt.attempt_id, "unit_id": unit.unit_id,
-                 "source_ids": list(unit.source_ids), "failed_source_ids": list(failed)},
-    )
-    writer.finish_attempt(attempt.attempt_id, "completed")
-    return UnitCheckpoint(unit, receipt, run_dir / "output.csv", failed)
+        self.writer.finish_attempt(attempt.attempt_id, "completed")

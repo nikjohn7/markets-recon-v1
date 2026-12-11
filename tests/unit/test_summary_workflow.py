@@ -86,7 +86,9 @@ def test_summary_run_does_no_extraction_or_reconciliation_work(completed, monkey
     plan = _plan(completed, title="Example outlook binder")
     runner = SummaryRunner()
 
-    progress = batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner)
+    progress = batch.start_summary(
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner, workers=1,
+    )
 
     assert progress.state.outputs_ready and progress.completed_stages == plan.stages
     assert runner.calls == _ALL_CALLS
@@ -113,7 +115,7 @@ def test_batch_processing_is_refused_while_a_summary_run_is_in_progress(complete
         before = batch_snapshot(completed.job_dir)
         for operation in (batch.resume, batch.start):
             with pytest.raises(JobBusy, match=rf"summary run for this batch is running \({plan.summary_id}\)"):
-                operation(completed.job_dir, authorization, runner=completed.runner)
+                operation(completed.job_dir, authorization, runner=completed.runner, workers=1)
         assert batch_snapshot(completed.job_dir) == before
         # The reconciled result stays readable and the summary run reports itself as running.
         rc.load_results((completed.job_dir / "reconciled/results.json").read_text(encoding="utf-8"))
@@ -127,13 +129,14 @@ def test_batch_processing_is_refused_while_a_summary_run_is_in_progress(complete
 
     progress = batch.start_summary(
         completed.job_dir, plan.summary_id, summary_authorization(plan), runner=SummaryRunner(on_call=during_run),
+        workers=1,
     )
 
     assert seen == [("digest", RICH_INCLUDED_IDS[0])]
     assert progress.state.outputs_ready
     assert completed.runner.calls == extraction_calls
     # Once the summary run stops, batch processing is accepted again and has nothing left to do.
-    resumed = batch.resume(completed.job_dir, authorization, runner=completed.runner)
+    resumed = batch.resume(completed.job_dir, authorization, runner=completed.runner, workers=1)
     assert resumed.state.outputs_ready and completed.runner.calls == extraction_calls
 
 
@@ -142,18 +145,18 @@ def test_interrupted_summary_resumes_only_after_the_batch_writer_is_released(com
     approval = summary_authorization(plan)
     with pytest.raises(KeyboardInterrupt):
         batch.start_summary(completed.job_dir, plan.summary_id, approval,
-                            runner=SummaryRunner(interrupt_at=("digest", RICH_INCLUDED_IDS[1])))
+                            runner=SummaryRunner(interrupt_at=("digest", RICH_INCLUDED_IDS[1])), workers=1)
     files = _summary_files(completed, plan)
     runner = SummaryRunner()
 
     with JobStore(completed.job_dir).writer():
         for operation in (batch.resume_summary, batch.start_summary):
             with pytest.raises(JobBusy, match="Batch job is busy"):
-                operation(completed.job_dir, plan.summary_id, approval, runner=runner)
+                operation(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
     assert runner.calls == []
     assert _summary_files(completed, plan) == files
 
-    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner)
+    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
     assert resumed.state.outputs_ready
     assert runner.calls == [("digest", source_id) for source_id in RICH_INCLUDED_IDS[1:]]
 
@@ -163,7 +166,7 @@ def test_missing_or_mismatched_authorization_stops_a_resume(completed):
     other = _plan(completed, stages=("digests",))
     with pytest.raises(KeyboardInterrupt):
         batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
-                            runner=SummaryRunner(interrupt_at=("firm_page", RICH_FIRMS[0][0])))
+                            runner=SummaryRunner(interrupt_at=("firm_page", RICH_FIRMS[0][0])), workers=1)
     files = _summary_files(completed, plan)
     used = batch.summary_status(completed.job_dir, plan.summary_id).calls_used
     runner = SummaryRunner()
@@ -176,20 +179,20 @@ def test_missing_or_mismatched_authorization_stops_a_resume(completed):
         SummaryAuthorization("0" * 32, plan.summary_id, plan.sha256, approved.call_limit),
     ):
         with pytest.raises(DispatchError, match="authorization"):
-            batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner)
+            batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
     assert runner.calls == []
     assert _summary_files(completed, plan) == files
 
     with pytest.raises(BatchError, match="limit exhausted"):
         batch.resume_summary(completed.job_dir, plan.summary_id,
-                             summary_authorization(plan, call_limit=used), runner=runner)
+                             summary_authorization(plan, call_limit=used), runner=runner, workers=1)
     assert runner.calls == []
     progress = batch.summary_status(completed.job_dir, plan.summary_id)
     assert progress.state.status == "failed" and not progress.state.outputs_ready
     assert (progress.calls_used, progress.call_limit, progress.calls_remaining) == (used, used, 0)
     assert progress.completed_stages == ("digests",)
 
-    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approved, runner=runner)
+    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approved, runner=runner, workers=1)
     assert resumed.state.outputs_ready
     assert runner.calls == [("firm_page", firm) for firm, _ in RICH_FIRMS]
 
@@ -209,9 +212,9 @@ def test_start_and_resume_use_the_recorded_model_settings(completed, monkeypatch
 
     with pytest.raises(KeyboardInterrupt):
         batch.start_summary(completed.job_dir, plan.summary_id, approval,
-                            runner=SummaryRunner(interrupt_at=("firm_page", interrupted_firm)))
+                            runner=SummaryRunner(interrupt_at=("firm_page", interrupted_firm)), workers=1)
     started = read_summary_calls(SummaryStore(completed.job_dir, plan.summary_id))
-    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=SummaryRunner())
+    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=SummaryRunner(), workers=1)
 
     assert resumed.state.outputs_ready
     calls = read_summary_calls(SummaryStore(completed.job_dir, plan.summary_id))
@@ -253,7 +256,7 @@ def test_a_stop_after_sealing_a_receipt_is_recovered_on_resume(completed, monkey
 
     monkeypatch.setattr(module, "seal_item_receipt", seal_then_stop)
     with pytest.raises((KeyboardInterrupt, BatchError)):
-        batch.start_summary(completed.job_dir, plan.summary_id, approval, runner=SummaryRunner())
+        batch.start_summary(completed.job_dir, plan.summary_id, approval, runner=SummaryRunner(), workers=1)
     monkeypatch.setattr(module, "seal_item_receipt", original)
     assert len(sealed) == 1
 
@@ -266,7 +269,7 @@ def test_a_stop_after_sealing_a_receipt_is_recovered_on_resume(completed, monkey
     assert item.status == "completed" and not progress.state.outputs_ready
 
     runner = SummaryRunner()
-    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner)
+    resumed = batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
     assert resumed.state.outputs_ready
     assert runner.calls == remaining
     [recovered] = [attempt for attempt in resumed.attempts if attempt.stage == stage
@@ -283,11 +286,11 @@ def test_names_starting_with_attempt_run_through_every_stage(tmp_path):
     assert plan.firms[0].page.startswith("attempt-")
     runner = SummaryRunner()
 
-    progress = batch.start_summary(done.job_dir, plan.summary_id, summary_authorization(plan), runner=runner)
+    progress = batch.start_summary(done.job_dir, plan.summary_id, summary_authorization(plan), runner=runner, workers=1)
 
     assert progress.state.outputs_ready and progress.completed_stages == plan.stages
     assert len(runner.calls) == len(plan.sources) + len(plan.firms)
-    again = batch.resume_summary(done.job_dir, plan.summary_id, summary_authorization(plan), runner=runner)
+    again = batch.resume_summary(done.job_dir, plan.summary_id, summary_authorization(plan), runner=runner, workers=1)
     assert again.state.outputs_ready and len(runner.calls) == len(plan.sources) + len(plan.firms)
 
 
@@ -305,7 +308,7 @@ def test_a_work_folder_removed_during_the_digest_call_fails_the_attempt(tmp_path
 
     with pytest.raises(BatchError, match=f"changed during the digest call for source {source_id}"):
         batch.start_summary(done.job_dir, plan.summary_id, summary_authorization(plan),
-                            runner=SummaryRunner(on_call=remove_work))
+                            runner=SummaryRunner(on_call=remove_work), workers=1)
     progress = batch.summary_status(done.job_dir, plan.summary_id)
     [attempt] = progress.attempts
     assert attempt.status == "failed" and "changed during the digest call" in attempt.error
@@ -332,7 +335,7 @@ def test_the_binder_is_formatted_unless_the_plan_turns_formatting_off(completed,
     plan = _plan(completed, **options)
     assert plan.settings.format_markdown is formatted
     progress = batch.start_summary(
-        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=_StructuredPageRunner(),
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=_StructuredPageRunner(), workers=1,
     )
 
     [binder] = progress.outputs["binder"]
@@ -365,7 +368,7 @@ def test_a_formatted_binder_keeps_plain_markdown_characters_and_seals(completed)
     plan = _plan(completed, title="Example outlook binder")
     assert plan.settings.format_markdown
     progress = batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
-                                   runner=_PlainMarkdownRunner())
+                                   runner=_PlainMarkdownRunner(), workers=1)
     assert progress.state.outputs_ready and "binder" in progress.completed_stages
     [binder] = progress.outputs["binder"]
     paragraphs = [(paragraph.style.name, paragraph.text) for paragraph in Document(str(binder)).paragraphs]
@@ -388,7 +391,7 @@ def test_a_binder_that_fails_verification_stops_before_sealing(completed):
     plan = _plan(completed, title="Example outlook binder")
     with pytest.raises(BatchError, match="Binder stage stopped before sealing: .*not http\\(s\\) links"):
         batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan),
-                            runner=_NonWebSourceRunner())
+                            runner=_NonWebSourceRunner(), workers=1)
     progress = batch.summary_status(completed.job_dir, plan.summary_id)
     [binder_attempt] = [attempt for attempt in progress.attempts if attempt.stage == "binder"]
     assert binder_attempt.status == "failed" and "binder failed verification" in binder_attempt.error

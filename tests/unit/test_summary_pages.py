@@ -63,11 +63,15 @@ def _plan(completed, stages=("digests", "firm_pages", "binder")):
 
 
 def _start(completed, plan, runner):
-    return batch.start_summary(completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner)
+    return batch.start_summary(
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner, workers=1,
+    )
 
 
 def _resume(completed, plan, runner):
-    return batch.resume_summary(completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner)
+    return batch.resume_summary(
+        completed.job_dir, plan.summary_id, summary_authorization(plan), runner=runner, workers=1,
+    )
 
 
 def _summary_root(completed, plan):

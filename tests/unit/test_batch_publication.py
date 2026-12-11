@@ -80,7 +80,7 @@ def test_interrupted_export_reuses_prepared_files_and_authoritative_results(tmp_
             patch.setattr(JobWriter, "finish_attempt", finish_attempt)
 
         with pytest.raises(KeyboardInterrupt):
-            batch.start(store.root, approval, runner=_runner)
+            batch.start(store.root, approval, runner=_runner, workers=1)
 
     waiting = batch.status(store.root)
     assert waiting.state.status == "interrupted"
@@ -95,7 +95,7 @@ def test_interrupted_export_reuses_prepared_files_and_authoritative_results(tmp_
     assert waiting.calls_used == 2
 
     monkeypatch.setattr(batch_publish, "_write_exports", _no_calls)
-    resumed = batch.resume(store.root, approval, runner=_no_calls)
+    resumed = batch.resume(store.root, approval, runner=_no_calls, workers=1)
     assert resumed.state.outputs_ready and resumed.state.status == "completed"
     assert resumed.completed_outputs == ("reconcile", "export")
     assert resumed.calls_used == waiting.calls_used
@@ -109,7 +109,7 @@ def test_interrupted_export_reuses_prepared_files_and_authoritative_results(tmp_
 
 def test_reconcile_only_publishes_audits_without_client_twins(tmp_path):
     store, approval = _job(tmp_path, outputs=("reconcile",))
-    status = batch.start(store.root, approval, runner=_runner)
+    status = batch.start(store.root, approval, runner=_runner, workers=1)
 
     assert status.state.outputs_ready and status.completed_outputs == ("reconcile",)
     assert store.path("reconciled/reconcile-audit.csv").is_file()
@@ -131,7 +131,7 @@ def test_incomplete_export_retries_in_a_new_attempt_without_source_dispatch(tmp_
     with monkeypatch.context() as patch:
         patch.setattr(batch_publish, "_write_exports", interrupt)
         with pytest.raises(KeyboardInterrupt):
-            batch.start(store.root, approval, runner=_runner)
+            batch.start(store.root, approval, runner=_runner, workers=1)
 
     waiting = batch.status(store.root)
     interrupted = waiting.attempts[-1]
@@ -141,7 +141,7 @@ def test_incomplete_export_retries_in_a_new_attempt_without_source_dispatch(tmp_
     assert not store.path("exports").exists()
     assert waiting.completed_outputs == ("reconcile",)
 
-    resumed = batch.resume(store.root, approval, runner=_no_calls)
+    resumed = batch.resume(store.root, approval, runner=_no_calls, workers=1)
     assert resumed.state.outputs_ready and resumed.calls_used == waiting.calls_used
     assert resumed.attempts[:-1] == waiting.attempts
     assert resumed.attempts[-1].stage == "export" and resumed.attempts[-1].status == "completed"
@@ -151,7 +151,7 @@ def test_incomplete_export_retries_in_a_new_attempt_without_source_dispatch(tmp_
 
 def test_published_export_requires_unchanged_artifacts_and_reconciliation(tmp_path):
     store, approval = _job(tmp_path)
-    batch.start(store.root, approval, runner=_runner)
+    batch.start(store.root, approval, runner=_runner, workers=1)
 
     export_csv = store.path("exports/output-client.csv")
     saved = export_csv.read_bytes()
@@ -159,9 +159,9 @@ def test_published_export_requires_unchanged_artifacts_and_reconciliation(tmp_pa
     with pytest.raises(BatchError, match="artifact does not match"):
         batch.status(store.root)
     with pytest.raises(BatchError, match="artifact does not match"):
-        batch.resume(store.root, approval, runner=_no_calls)
+        batch.resume(store.root, approval, runner=_no_calls, workers=1)
 
     export_csv.write_bytes(saved)
     store.path("checkpoints/reconcile.json").unlink()
     with pytest.raises(BatchError, match="Missing receipt for completed reconcile"):
-        batch.resume(store.root, approval, runner=_no_calls)
+        batch.resume(store.root, approval, runner=_no_calls, workers=1)

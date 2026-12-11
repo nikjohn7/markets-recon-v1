@@ -8,6 +8,7 @@ from pathlib import Path
 
 from marketsrecon import batch
 from marketsrecon.batch_plan import DEFAULT_OUTPUTS, BatchError
+from marketsrecon.batch_workers import DEFAULT_WORKERS
 from marketsrecon.llm import Runner
 from marketsrecon.recording import jsonable
 from marketsrecon.summary_plan import SUMMARY_STAGES
@@ -21,6 +22,26 @@ SUMMARY_THROUGH = {
 }
 
 
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def _workers_option() -> argparse.ArgumentParser:
+    workers = argparse.ArgumentParser(add_help=False)
+    workers.add_argument(
+        "--workers", type=_positive_int, default=DEFAULT_WORKERS, metavar="N",
+        help=f"run up to N items at once in separate worker processes; 1 runs one at a time "
+        f"in this process (default: {DEFAULT_WORKERS})",
+    )
+    return workers
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m marketsrecon.batch_cli",
@@ -32,6 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     sources.add_argument("--sources", type=Path, required=True, help="source CSV with local Markdown paths")
     approval = argparse.ArgumentParser(add_help=False)
     approval.add_argument("--authorization", type=Path, help="owner authorization JSON file required for dispatch")
+    workers = _workers_option()
 
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", parents=[job, sources], help="freeze and preview a batch offline")
@@ -43,9 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--group-notes", type=Path, required=True, help="UTF-8 companion group notes")
     resolve = grouping_commands.add_parser("resolve", parents=[job, approval], help="resolve the approved request")
     resolve.add_argument("--request-sha256", required=True, help="exact request hash from the grouping preview")
-    commands.add_parser("start", parents=[job, approval], help="run an approved queued batch")
+    commands.add_parser("start", parents=[job, approval, workers], help="run an approved queued batch")
     commands.add_parser("status", parents=[job], help="inspect verified progress offline")
-    commands.add_parser("resume", parents=[job, approval], help="continue an approved frozen batch")
+    commands.add_parser("resume", parents=[job, approval, workers], help="continue an approved frozen batch")
     _add_summary_commands(commands, job)
     return parser
 
@@ -55,6 +77,7 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
     summary_id.add_argument("--summary", required=True, help="summary ID: lowercase letters, digits and hyphens")
     approval = argparse.ArgumentParser(add_help=False)
     approval.add_argument("--authorization", type=Path, help="owner authorization JSON file for this summary plan")
+    workers = _workers_option()
 
     summary = commands.add_parser(
         "summary", help="plan, run, inspect, and resume summaries of a completed batch",
@@ -74,9 +97,13 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
         help="format nested bullets, subheadings, and code spans in the binder "
         "(default: on with the binder stage); requesting it requires the binder stage",
     )
-    summary_commands.add_parser("start", parents=[job, summary_id, approval], help="run an approved queued summary plan")
+    summary_commands.add_parser(
+        "start", parents=[job, summary_id, approval, workers], help="run an approved queued summary plan",
+    )
     summary_commands.add_parser("status", parents=[job, summary_id], help="inspect verified summary progress offline")
-    summary_commands.add_parser("resume", parents=[job, summary_id, approval], help="continue an approved summary plan")
+    summary_commands.add_parser(
+        "resume", parents=[job, summary_id, approval, workers], help="continue an approved summary plan",
+    )
 
 
 def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
@@ -92,7 +119,7 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
     else:
         authorization = batch.SummaryAuthorization.load(args.authorization) if args.authorization else None
         operation = batch.start_summary if args.summary_command == "start" else batch.resume_summary
-        progress = operation(args.job_dir, args.summary, authorization, runner=runner)
+        progress = operation(args.job_dir, args.summary, authorization, runner=runner, workers=args.workers)
 
     return {
         "state": progress.state,
@@ -106,6 +133,7 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
         "calls_used": progress.calls_used,
         "call_limit": progress.call_limit,
         "calls_remaining": progress.calls_remaining,
+        "workers": progress.workers,
     }
 
 
@@ -131,7 +159,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
     else:
         authorization = batch.BatchAuthorization.load(args.authorization) if args.authorization else None
         operation = batch.start if args.command == "start" else batch.resume
-        progress = operation(args.job_dir, authorization, runner=runner)
+        progress = operation(args.job_dir, authorization, runner=runner, workers=args.workers)
 
     return {
         "state": progress.state,
@@ -142,6 +170,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
         "calls_used": progress.calls_used,
         "call_limit": progress.call_limit,
         "calls_remaining": progress.calls_remaining,
+        "workers": progress.workers,
     }
 
 

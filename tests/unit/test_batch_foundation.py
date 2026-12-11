@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
+import pypdfium2
 import pytest
 
 from marketsrecon import batch, batch_plan, ingest, run
@@ -83,7 +84,8 @@ def test_new_plan_without_overrides_freezes_the_production_profile(tmp_path):
     )
     # Two passes of ceil(9 / 4) near-leaf requests, each with up to two repairs.
     assert plan.reconcile_call_allowance == 2 * (1 + 2) * 3 == 18
-    assert plan.proposed_call_limit == 2 * 9 * 100 + 18
+    # One whole-document chunk per short source, 20 calls each.
+    assert plan.proposed_call_limit == 9 * 20 + 18
     assert plan.outputs == ("reconcile", "export") and plan.export_stem == "output-client"
     assert plan.settings.pipeline_options() == {
         "checker_context": False, "evidence_gate": True, "text_layout": "whole_document",
@@ -106,12 +108,41 @@ def test_reconcile_call_allowance_scales_with_sources(tmp_path, count, requests)
     assert batch_plan.reconcile_call_allowance(manifest, replace(settings, reconcile_near_leaf=False)) == 0
 
 
+def test_proposed_call_limit_counts_text_chunks_and_keeps_unreadable_pdf(tmp_path):
+    source_csv = _source_csv(tmp_path)
+    paragraph = "A synthetic paragraph about example markets. " * 50 + "\n\n"
+    (source_csv.parent / "text" / "report.md").write_text(paragraph * 25, encoding="utf-8")
+    (source,) = batch_plan.freeze_manifest(source_csv).sources
+
+    assert batch_plan.source_chunk_count(source, ingest.WHOLE_DOCUMENT_TEXT_LAYOUT) == 2
+    manifest = batch_plan.freeze_manifest(source_csv)
+    assert batch_plan.proposed_call_limit(manifest, 1, 6) == 1 + 20 * (2 + 1) + 6
+
+
+@pytest.mark.parametrize(("pages", "bound"), [(1, 1), (8, 4), (9, 5)])
+def test_proposed_call_limit_covers_separate_runs_and_full_pdf_chunks(tmp_path, pages, bound):
+    source_csv = _source_csv(tmp_path)
+    path = source_csv.parent / "pdf" / "report.pdf"
+    with pypdfium2.PdfDocument.new() as document:
+        for _ in range(pages):
+            document.new_page(612, 792).close()
+        document.save(path)
+
+    manifest = batch_plan.freeze_manifest(source_csv)
+    proposal = batch_plan.proposed_call_limit(manifest, 1, 6)
+    assert proposal == 1 + 20 * (1 + bound) + 6
+    alternating = tuple(range(1, pages + 1, 2))
+    assert len(ingest._flagged_pdf_chunks(path, alternating)) == bound
+    consecutive = tuple(range(1, pages + 1))
+    assert len(ingest._flagged_pdf_chunks(path, consecutive)) <= bound
+
+
 def test_plan_command_shows_every_effective_setting(tmp_path, capsys):
     assert batch_cli(["plan", "--sources", str(_sources(tmp_path, 2)), "--job-dir", str(tmp_path / "job")]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["schema_version"] == 2
     assert shown["reconcile_call_allowance"] == 6
-    assert shown["proposed_call_limit"] == 2 * 2 * 100 + 6
+    assert shown["proposed_call_limit"] == 2 * 20 + 6
     assert shown["settings"] == {
         "analyze": {"engine": "codex", "model": "gpt-6.2-sol", "effort": "high"},
         "checker": {"engine": "claude", "model": "claude-opus-5-5", "effort": "high"},
@@ -201,7 +232,7 @@ def test_plans_frozen_by_an_earlier_engine_fail_explicitly(tmp_path):
         batch.status(store.root)
     for operation in (batch.start, batch.resume):
         with pytest.raises(BatchError, match=message):
-            operation(store.root, approval, runner=never_called)
+            operation(store.root, approval, runner=never_called, workers=1)
     with pytest.raises(BatchError, match=message):
         batch.plan_summary(store.root, "digest-check")
     with pytest.raises(BatchError, match="Freeze a new plan in a new job directory"):

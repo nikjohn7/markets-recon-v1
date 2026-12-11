@@ -194,7 +194,7 @@ def test_digest_reserves_each_call_before_dispatch(completed):
             (1, "parse_error", "summary"), (2, "success", "summary"),
         ]
         assert {call.authorization_sha256 for call in calls} == {content_hash(approval)}
-        assert dispatch.item_calls(attempt, after_sequence=0) == calls
+        assert dispatch.attempt_calls(attempt) == calls
         assert verify_attempt_calls(writer, attempt) == calls
         writer.finish_attempt(attempt.attempt_id, "interrupted")
 

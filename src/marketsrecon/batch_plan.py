@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
 
+import pdfplumber
+
 from marketsrecon import ingest, provenance, run
 from marketsrecon.engine_settings import resolve_engine_settings
 from marketsrecon.llm import ENGINE_CONFIGS
@@ -26,6 +28,9 @@ DEFAULT_RECONCILE_EFFORT = "medium"
 # Near-leaf allowance: one request per four sources, two passes, each with up to two repairs.
 RECONCILE_REPAIR_ATTEMPTS = 2
 RECONCILE_SOURCES_PER_ALLOWANCE = 4
+# Proposed extraction calls for each text or paired PDF chunk, which
+# covers the analysis, checker, arbiter, visual, evidence and repair calls.
+CALLS_PER_CHUNK = 20
 
 
 class BatchError(RuntimeError):
@@ -397,18 +402,49 @@ def reconcile_call_allowance(manifest: FrozenManifest, settings: ExtractionSetti
     return 2 * (1 + RECONCILE_REPAIR_ATTEMPTS) * requests
 
 
+def source_chunk_count(source: FrozenSource, text_layout: str = ingest.DEFAULT_TEXT_LAYOUT) -> int:
+    """Count the Markdown text chunks the engine's chunker makes for `source` offline.
+
+    Text that cannot be read fails at ingest before any model call, so it
+    counts as one chunk here and the plan still freezes.
+    """
+    try:
+        markdown = source.local_file.path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return 1
+    text, blocks = ingest._markdown_snapshot(markdown)
+    # The chunker only records the snapshot path; nothing is written here.
+    return len(ingest._text_chunks(Path("snapshot.txt"), text, blocks, text_layout))
+
+
+def _pdf_chunk_bound(pdf_file: FrozenFile | None) -> int:
+    """Bound flagged runs without extracting text or graphics during planning."""
+    if pdf_file is None:
+        return 0
+    try:
+        # Enumerate physical pages with the same parser as the inventory.
+        with pdfplumber.open(pdf_file.path) as pdf:
+            pages = len(pdf.pages)
+    except Exception:
+        # A malformed PDF can fail in the parser or in page construction.
+        # Keep the source in the plan so ingest records its failure.
+        return 1
+    # Consecutive chunk starts require a full chunk or an intervening
+    # unflagged page. Alternating flags attain the bound for sizes >= 2.
+    spacing = min(2, ingest.PDF_PAGE_CHUNK_SIZE)
+    return max(1, ceil(pages / spacing))
+
+
 def proposed_call_limit(
     manifest: FrozenManifest, grouping_calls: int, reconcile_calls: int = 0,
+    text_layout: str = ingest.DEFAULT_TEXT_LAYOUT,
 ) -> int:
-    """Budget for two full passes, including repair calls and headroom for judgments."""
+    """Allow for text chunks, the maximum flagged PDF chunks, grouping and reconciliation."""
     per_source = 0
     for source in manifest.sources:
-        # Size-based estimates keep headroom proportional to longer documents.
-        # Optional visual and arbitration calls depend on model-returned candidates.
-        markdown_units = 1 + source.local_file.size // 1_000
-        pdf_units = 0 if source.pdf_file is None else 1 + source.pdf_file.size // 4_000
-        per_source += max(100, 24 * (markdown_units + pdf_units))
-    return grouping_calls + 2 * per_source + reconcile_calls
+        chunks = source_chunk_count(source, text_layout) + _pdf_chunk_bound(source.pdf_file)
+        per_source += CALLS_PER_CHUNK * chunks
+    return grouping_calls + per_source + reconcile_calls
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,7 +518,7 @@ def build_plan(
     reconcile_calls = reconcile_call_allowance(manifest, options)
     plan = BatchPlan(
         PLAN_VERSION, job_id, manifest, options, engine_hashes(), build_units(manifest, grouping), grouping,
-        tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls),
+        tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls, options.text_layout),
         "output-client",
     )
     plan.verify()

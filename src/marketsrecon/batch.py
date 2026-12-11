@@ -20,20 +20,20 @@ from marketsrecon.batch_plan import (
     ExtractionSettings,
     FrozenFile,
     build_plan,
-    engine_hashes,
     freeze_manifest,
 )
 from marketsrecon.batch_publish import PublicationStatus, publish, verify_publications
 from marketsrecon.batch_store import AttemptRecord, JobBusy, JobState, JobStore, JobWriter
-from marketsrecon.batch_units import UNIT_STAGE, UnitCheckpoint, execute_unit, verify_units
+from marketsrecon.batch_units import UNIT_STAGE, UnitCheckpoint, UnitItem, verify_units
 from marketsrecon.batch_summary import SummaryStatus, plan_summary, resume_summary, start_summary, summary_status
+from marketsrecon.batch_workers import DEFAULT_WORKERS, latest_workers, run_items, validate_workers
 from marketsrecon.llm import Runner
 from marketsrecon.summary_dispatch import SummaryAuthorization
 from marketsrecon.summary_store import batch_exclusive_guard
 
 
 __all__ = (
-    "BatchAuthorization", "BatchStatus", "GroupingAuthorization", "GroupingRequest", "SourceStatus",
+    "DEFAULT_WORKERS", "BatchAuthorization", "BatchStatus", "GroupingAuthorization", "GroupingRequest", "SourceStatus",
     "SummaryAuthorization", "SummaryStatus",
     "plan", "plan_summary", "preview_grouping", "resolve_grouping", "resume", "resume_summary", "start",
     "start_summary", "status", "summary_status",
@@ -57,6 +57,8 @@ class BatchStatus:
     calls_used: int
     calls_remaining: int | None
     call_limit: int | None
+    # Worker processes recorded by the latest extraction attempt.
+    workers: int | None = None
 
 
 def plan(
@@ -116,7 +118,7 @@ def _status(
         state = replace(state, review_status=publications.review_status)
     if state.status == "running" and not active:
         state = replace(state, status="interrupted", error="Job stopped before completion")
-    return BatchStatus(state, frozen, attempts, sources, outputs, calls_used, remaining, limit)
+    return BatchStatus(state, frozen, attempts, sources, outputs, calls_used, remaining, limit, latest_workers(attempts))
 
 
 def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
@@ -168,7 +170,9 @@ def _recover_attempts(
 
 def _process(
     job_dir: str | Path, authorization: BatchAuthorization | None, *, runner: Runner | None, restarting: bool,
+    workers: int,
 ) -> BatchStatus:
+    validate_workers(workers)
     store = JobStore(job_dir)
     # Summary runs read the batch's sealed records, so processing waits until none is running.
     with store.writer() as writer, batch_exclusive_guard(writer):
@@ -189,11 +193,13 @@ def _process(
         _recover_attempts(writer, attempts, sealed, publications.prepared_attempt_id)
         writer.update_state(plan_sha256=frozen.sha256, status="running", outputs_ready=False, error=None)
         try:
-            for unit in frozen.units:
-                if unit.unit_id not in verified:
-                    if engine_hashes() != frozen.implementation:
-                        raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
-                    verified[unit.unit_id] = execute_unit(writer, frozen, unit, dispatch, runner=runner)
+            # Units run in manifest order, up to `workers` at once. Reconciliation
+            # below reads every sealed unit in manifest order, whatever order they finished in.
+            pending = [
+                UnitItem(writer, frozen, unit, dispatch, workers=workers)
+                for unit in frozen.units if unit.unit_id not in verified
+            ]
+            run_items(writer, pending, workers=workers, runner=runner)
             _verify_plan(writer, frozen)
             calls = read_calls(writer, recover_outcomes=False)
             verified = verify_units(writer, frozen, writer.attempts(), calls)
@@ -221,13 +227,23 @@ def _process(
 
 def start(
     job_dir: str | Path, authorization: BatchAuthorization | None = None, *, runner: Runner | None = None,
+    workers: int = DEFAULT_WORKERS,
 ) -> BatchStatus:
-    """Run the queued plan with owner authorization and one exclusive writer."""
-    return _process(job_dir, authorization, runner=runner, restarting=False)
+    """Run the queued plan with owner authorization and one exclusive writer.
+
+    Up to `workers` units run at once in separate worker processes; one
+    worker runs each unit in this process. The value is an execution
+    setting recorded in each unit attempt, not part of the plan.
+    """
+    return _process(job_dir, authorization, runner=runner, restarting=False, workers=workers)
 
 
 def resume(
     job_dir: str | Path, authorization: BatchAuthorization | None = None, *, runner: Runner | None = None,
+    workers: int = DEFAULT_WORKERS,
 ) -> BatchStatus:
-    """Verify durable work and continue the frozen plan with owner authorization."""
-    return _process(job_dir, authorization, runner=runner, restarting=True)
+    """Verify durable work and continue the frozen plan with owner authorization.
+
+    `workers` works as for `start` and may differ from the earlier run.
+    """
+    return _process(job_dir, authorization, runner=runner, restarting=True, workers=workers)

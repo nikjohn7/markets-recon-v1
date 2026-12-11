@@ -52,12 +52,12 @@ def _plan(completed):
 
 def _start(completed, plan, runner, *, call_limit=None):
     approval = summary_authorization(plan, call_limit=call_limit)
-    return batch.start_summary(completed.job_dir, plan.summary_id, approval, runner=runner)
+    return batch.start_summary(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
 
 
 def _resume(completed, plan, runner, *, call_limit=None):
     approval = summary_authorization(plan, call_limit=call_limit)
-    return batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner)
+    return batch.resume_summary(completed.job_dir, plan.summary_id, approval, runner=runner, workers=1)
 
 
 def _digest_calls(source_ids):

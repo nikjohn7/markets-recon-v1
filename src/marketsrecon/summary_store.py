@@ -210,11 +210,13 @@ class SummaryWriter(SummaryStore, JobWriter):
         self.write_record("summary.json", new)
         return new
 
-    def begin_attempt(self, stage: str, binding_sha256: str, *, unit_id: str | None = None) -> AttemptRecord:
+    def begin_attempt(
+        self, stage: str, binding_sha256: str, *, unit_id: str | None = None, workers: int | None = None,
+    ) -> AttemptRecord:
         self._require_lock()
         if stage not in SUMMARY_ATTEMPT_STAGES or binding_sha256 != self.read_state().plan_sha256:
             raise BatchError("Summary attempts require a summary stage and the frozen summary plan")
-        return JobWriter.begin_attempt(self, stage, binding_sha256, unit_id=unit_id)
+        return JobWriter.begin_attempt(self, stage, binding_sha256, unit_id=unit_id, workers=workers)
 
 
 def attempt_artifacts(store: JobStore, root: str | Path) -> set[Path]:

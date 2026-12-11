@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
 
@@ -153,6 +154,76 @@ def test_claude_missing_or_error_result_is_an_engine_error_without_repair(with_r
     assert record["raw_stdout"] == stdout
     assert record["usage"] == ({"source": "provider_reported", "input_tokens": 33} if with_result else None)
     assert record["provider_reported_cost_usd"] == (0.03 if with_result else None)
+
+
+@pytest.mark.parametrize("failure", ["interrupt", "observer"])
+def test_launch_failure_stops_and_reaps_the_cli_before_removing_its_group(monkeypatch, failure):
+    launches = []
+    reports = []
+    starts = []
+
+    def launch(command, **settings):
+        process = subprocess.Popen(command, **settings)
+        launches.append(process)
+        if failure == "interrupt":
+            # A worker receives SIGINT after the child exists but before registration.
+            signal.raise_signal(signal.SIGINT)
+        return process
+
+    def observe(pid, running):
+        reports.append((pid, running, launches[0].returncode))
+        if running and failure == "observer":
+            raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(watchdog, "_group_observer", observe)
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt if failure == "interrupt" else RuntimeError):
+            watchdog.run_cli([sys.executable, "-c", "import time; time.sleep(15)"], engine="codex",
+                             launch=launch, on_start=starts.append, stdin_prompt="synthetic")
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        [process] = launches
+        assert process.returncode is not None
+        assert reports == [(process.pid, True, None), (process.pid, False, process.returncode)]
+        assert starts == []
+        assert all(pipe.closed for pipe in (process.stdin, process.stdout, process.stderr))
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        for process in launches:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+
+def test_cli_inherits_an_unblocked_interrupt():
+    script = "import signal; print(signal.SIGINT in signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    result = watchdog.run_cli([sys.executable, "-c", script], engine="codex")
+    assert result.stdout.strip() == "False"
+
+
+def test_failed_local_stop_leaves_group_for_coordinator(monkeypatch):
+    reports = []
+    launches = []
+
+    def fail_stop(process):
+        launches.append(process)
+        raise OSError("synthetic stop failure")
+
+    def interrupt(pid):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(watchdog, "_group_observer", lambda pid, running: reports.append((pid, running)))
+    monkeypatch.setattr(watchdog, "_stop_process", fail_stop)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            watchdog.run_cli([sys.executable, "-c", "import time; time.sleep(15)"], engine="codex",
+                             on_start=interrupt)
+        [process] = launches
+        assert reports == [(process.pid, True)]
+    finally:
+        for process in launches:
+            process.kill()
+            process.wait()
 
 
 def test_cli_makes_progress_then_stalls_is_recorded_and_stops_its_process_group(monkeypatch, tmp_path):

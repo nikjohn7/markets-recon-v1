@@ -36,7 +36,7 @@ from marketsrecon.batch_dispatch import (
 )
 from marketsrecon.batch_plan import BatchError, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore
-from marketsrecon.recording import AttemptCompletion, RecordingContext, content_hash, jsonable
+from marketsrecon.recording import AttemptCompletion, AttemptReservation, RecordingContext, content_hash, jsonable
 from marketsrecon.resources import PACKAGE_ROOT
 from marketsrecon.summary_plan import SummaryPlan, validate_summary_id
 from marketsrecon.summary_store import (
@@ -289,6 +289,9 @@ class SummaryDispatch:
         self.implementation_hash = provenance.implementation_hash(
             {name: digest for name, digest in self.implementation.items() if name != "results_schema.json"},
         )
+        # Sequences each attempt reserved through this dispatch. Concurrent
+        # attempts interleave in the ledger, so calls are selected by attempt.
+        self._attempt_sequences: dict[str, list[int]] = {}
         self._read_ledger()
 
     @classmethod
@@ -319,18 +322,15 @@ class SummaryDispatch:
         if _watermark(self.writer) != self.used:
             self.writer.write_record(SUMMARY_WATERMARK, {"reserved": self.used})
 
-    def item_calls(self, attempt: AttemptRecord, *, after_sequence: int) -> tuple[CallRecord, ...]:
-        """Read the reservations `after_sequence + 1 .. used`, which must all belong to `attempt`.
+    def attempt_calls(self, attempt: AttemptRecord) -> tuple[CallRecord, ...]:
+        """Read the reservations this dispatch made for `attempt`, in sequence order.
 
-        Record `dispatch.used` before an item's model calls and pass it as
-        `after_sequence` afterwards. Each reservation must have been made under
-        this dispatch's approval for this plan.
+        Each reservation must have been made under this dispatch's approval
+        for this plan.
         """
-        if type(after_sequence) is not int or not 0 <= after_sequence <= self.used:
-            raise DispatchError("Invalid summary call sequence")
         approval = _read_archived_authorization(self.writer, self.plan, self.approval_sha256)
         calls = []
-        for sequence in range(after_sequence + 1, self.used + 1):
+        for sequence in self._attempt_sequences.get(attempt.attempt_id, ()):
             call = _read_summary_call(self.writer, sequence)
             if call.attempt_id != attempt.attempt_id or call.authorization_sha256 != self.approval_sha256:
                 raise DispatchError("New summary call reservation does not match its item attempt")
@@ -345,7 +345,13 @@ class SummaryDispatch:
         return item_attempt_root(self.plan, attempt)
 
     def bind(self, attempt: AttemptRecord, context: RecordingContext) -> RecordingContext:
-        """Return `context` with a reservation hook that records each call before dispatch.
+        """Return `context` with the reservation hook from `reservation`."""
+        return replace(context, reserve_attempt=self.reservation(attempt, context))
+
+    def reservation(self, attempt: AttemptRecord, context: RecordingContext) -> AttemptReservation:
+        """Return a reservation hook that records each call before dispatch.
+
+        Worker processes reach the same hook through the coordinating writer.
 
         `context` must name the attempt as its run ID and its stage, have a
         record directory strictly inside the item's attempt directory in the
@@ -397,7 +403,7 @@ class SummaryDispatch:
 
             return complete
 
-        return replace(context, reserve_attempt=reserve)
+        return reserve
 
     def _verify_model(self, attempt: AttemptRecord, raw: dict) -> None:
         stage = attempt.stage
@@ -438,4 +444,5 @@ class SummaryDispatch:
         self.writer.seal_record(_call_path(call.sequence), call)
         self.writer.write_record(SUMMARY_WATERMARK, {"reserved": call.sequence})
         self.used = call.sequence
+        self._attempt_sequences.setdefault(attempt.attempt_id, []).append(call.sequence)
         return call

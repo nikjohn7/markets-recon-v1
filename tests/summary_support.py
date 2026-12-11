@@ -211,7 +211,7 @@ def complete_batch(
     runner = ExtractionRunner(sources)
     frozen = batch.plan(manifest, job_dir, outputs=outputs)
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    status = batch.start(job_dir, authorization, runner=runner)
+    status = batch.start(job_dir, authorization, runner=runner, workers=1)
     assert status.state.outputs_ready, status.state
     return CompletedBatch(job_dir, frozen, status, sources, runner)
 

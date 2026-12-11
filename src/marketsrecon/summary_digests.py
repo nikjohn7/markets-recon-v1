@@ -21,6 +21,7 @@ from marketsrecon import summarize
 from marketsrecon.batch_dispatch import CallRecord, DispatchError, verify_call_record
 from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import AttemptRecord, JobStore, Receipt
+from marketsrecon.batch_workers import EngineCall, PreparedItem, run_items
 from marketsrecon.llm import Runner
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
 from marketsrecon.summary_dispatch import SummaryDispatch, read_summary_calls, verify_attempt_calls
@@ -192,68 +193,83 @@ def verify_digests(
     return verified
 
 
-def _digest_one(
-    writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, dispatch: SummaryDispatch,
-    source: IncludedSource, *, runner: Runner | None,
-) -> None:
-    if dispatch.used >= dispatch.approval.call_limit:
-        raise DispatchError(f"Authorized summary call limit exhausted ({dispatch.used} used)")
-    source_id = source.source_id
-    attempt = writer.begin_attempt(DIGEST_STAGE, plan.sha256, unit_id=source_id)
-    root = digest_attempt_root(source_id, attempt.attempt_id)
-    previous_calls = dispatch.used
-    try:
-        _check_unit(batch, source)
-        run_dir = verify_source_run(batch, plan, source_id)
-        context = dispatch.bind(
-            attempt, RecordingContext(attempt.attempt_id, writer.path(root / "model-records"), DIGEST_STAGE),
+class _DigestItem:
+    """Digest one included source in a new attempt; the digest call may run in a worker process."""
+
+    def __init__(
+        self, writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, dispatch: SummaryDispatch,
+        source: IncludedSource, *, workers: int,
+    ):
+        self.writer = writer
+        self.plan = plan
+        self.batch = batch
+        self.dispatch = dispatch
+        self.source = source
+        self.workers = workers
+        self.run_dir: Path | None = None
+
+    def begin(self) -> AttemptRecord:
+        if self.dispatch.used >= self.dispatch.approval.call_limit:
+            raise DispatchError(f"Authorized summary call limit exhausted ({self.dispatch.used} used)")
+        return self.writer.begin_attempt(
+            DIGEST_STAGE, self.plan.sha256, unit_id=self.source.source_id, workers=self.workers,
         )
-        settings = plan.settings.digest
-        written = summarize.run_digests(
-            run_dir, batch.results_path, writer.path(root / "output"), only={source_id},
-            engine=settings.engine, model=settings.model, effort=settings.effort, runner=runner, context=context,
-        )
+
+    def prepare(self, attempt: AttemptRecord) -> PreparedItem:
+        source_id = self.source.source_id
+        root = digest_attempt_root(source_id, attempt.attempt_id)
+        _check_unit(self.batch, self.source)
+        self.run_dir = verify_source_run(self.batch, self.plan, source_id)
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), DIGEST_STAGE)
+        settings = self.plan.settings.digest
+        call = EngineCall(summarize.run_digests, {
+            "run_dir": self.run_dir, "results_path": self.batch.results_path,
+            "out_dir": self.writer.path(root / "output"), "only": {source_id},
+            "engine": settings.engine, "model": settings.model, "effort": settings.effort,
+        }, context)
+        return PreparedItem(call, self.dispatch.reservation(attempt, context))
+
+    def check(self, attempt: AttemptRecord, written: list[Path]) -> None:
+        source_id = self.source.source_id
         # The engine resolves the work folder again during the call; a folder or
         # unit that changed meanwhile fails the attempt instead of being trusted.
         try:
-            if verify_source_run(batch, plan, source_id) != run_dir:
+            if verify_source_run(self.batch, self.plan, source_id) != self.run_dir:
                 raise BatchError("unit run directory changed")
         except BatchError as exc:
             raise BatchError(f"Unit work folder or checkpoint changed during the digest call for source "
                              f"{source_id}: {exc}") from exc
-        calls = dispatch.item_calls(attempt, after_sequence=previous_calls)
-        digest = _validate_attempt(writer, plan, batch, source, attempt, calls)
-        if [Path(path).absolute() for path in written] != [writer.path(digest)]:
+        calls = self.dispatch.attempt_calls(attempt)
+        digest = _validate_attempt(self.writer, self.plan, self.batch, self.source, attempt, calls)
+        if [Path(path).absolute() for path in written] != [self.writer.path(digest)]:
             raise BatchError(f"Digest engine wrote an unexpected digest set for source: {source_id}")
-    except (KeyboardInterrupt, SystemExit):
-        writer.finish_attempt(attempt.attempt_id, "interrupted")
-        raise
-    except Exception as exc:
-        writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
-        raise
-    # Sealed outside the handlers: a stop during or after sealing leaves the
-    # attempt running, and the next run's recovery completes a sealed attempt.
-    seal_item_receipt(
-        writer, plan, digest_receipt_path(source_id), stage=DIGEST_STAGE, attempt=attempt, root=root,
-        item=_item(source),
-    )
-    writer.finish_attempt(attempt.attempt_id, "completed")
+
+    def seal(self, attempt: AttemptRecord, checked: None) -> None:
+        source_id = self.source.source_id
+        seal_item_receipt(
+            self.writer, self.plan, digest_receipt_path(source_id), stage=DIGEST_STAGE, attempt=attempt,
+            root=digest_attempt_root(source_id, attempt.attempt_id), item=_item(self.source),
+        )
+        self.writer.finish_attempt(attempt.attempt_id, "completed")
 
 
 def run_digest_stage(
     writer: SummaryWriter, plan: SummaryPlan, batch: VerifiedBatch, dispatch: SummaryDispatch, *,
-    runner: Runner | None,
+    runner: Runner | None, workers: int,
 ) -> dict[str, DigestCheckpoint]:
     """Reuse verified digests and digest every other included source in a new attempt.
 
-    Calls `verify_source_run` before each digest call and passes an explicit
-    recording context inside the attempt directory, bound through `dispatch`.
-    Returns every included source's verified checkpoint in plan order.
+    Up to `workers` digests run at once. Calls `verify_source_run` before
+    and after each digest call and passes an explicit recording context
+    inside the attempt directory, bound through `dispatch`. Returns every
+    included source's verified checkpoint in plan order.
     """
     existing = verify_digests(writer, plan, batch)
-    for source in plan.sources:
-        if source.source_id not in existing:
-            _digest_one(writer, plan, batch, dispatch, source, runner=runner)
+    pending = [
+        _DigestItem(writer, plan, batch, dispatch, source, workers=workers)
+        for source in plan.sources if source.source_id not in existing
+    ]
+    run_items(writer, pending, workers=workers, runner=runner)
     verified = verify_digests(writer, plan, batch)
     if tuple(verified) != tuple(source.source_id for source in plan.sources):
         raise BatchError("Digest stage did not publish a verified digest for every included source")

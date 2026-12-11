@@ -222,7 +222,7 @@ def test_batch_of_105_matches_whole_engine_and_exports(tmp_path, monkeypatch):
     assert queued.calls_used == 0 and runner.calls == []
 
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    completed = batch.start(job, authorization, runner=runner)
+    completed = batch.start(job, authorization, runner=runner, workers=1)
     assert Path.cwd() == tmp_path.resolve()
     assert completed == batch.status(job)
     assert completed.state.status == "partially_failed" and completed.state.outputs_ready
@@ -347,7 +347,7 @@ def test_interleaved_companions_keep_whole_engine_audit_order(tmp_path, monkeypa
     frozen = batch.plan(manifest, job, outputs=("reconcile",))
     assert [unit.group_id for unit in frozen.units] == ["aster", "birch"]
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    done = batch.start(job, authorization, runner=_FakeRunner(documents))
+    done = batch.start(job, authorization, runner=_FakeRunner(documents), workers=1)
     assert done.state.outputs_ready
     actual = _load(job / "reconciled/results.json")
 
@@ -420,7 +420,7 @@ def test_notes_group_restarts_after_interrupted_checker_and_keeps_cumulative_lim
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, limit)
     runner.interrupt_at = ("check", second)
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, authorization, runner=runner)
+        batch.start(job, authorization, runner=runner, workers=1)
     interrupted = batch.status(job)
     assert interrupted.state.status == "interrupted" and not interrupted.state.outputs_ready
     assert interrupted.calls_used == limit and interrupted.calls_remaining == 0
@@ -432,13 +432,13 @@ def test_notes_group_restarts_after_interrupted_checker_and_keeps_cumulative_lim
 
     runner.interrupt_at = None
     with pytest.raises(BatchError, match="call limit exhausted"):
-        batch.resume(job, authorization, runner=runner)
+        batch.resume(job, authorization, runner=runner, workers=1)
     exhausted = batch.status(job)
     assert exhausted.calls_used == len(runner.calls) == limit
     assert exhausted.calls_remaining == 0 and not exhausted.state.outputs_ready
 
     renewed = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    ready = batch.resume(job, renewed, runner=runner)
+    ready = batch.resume(job, renewed, runner=runner, workers=1)
     assert ready.state.status == "completed" and ready.state.outputs_ready
     assert ready.attempts[:3] == interrupted.attempts
     restarted = [attempt for attempt in ready.attempts if attempt.unit_id == partial.unit_id]
@@ -527,7 +527,7 @@ def test_reconciliation_calls_are_reserved_against_the_cumulative_limit(tmp_path
     runner = _NearLeafFault(documents, (0, json.dumps({"clusters": [{"cluster_id": 0, "groups": []}]})))
     limit = 7
     with pytest.raises(BatchError, match="call limit exhausted"):
-        batch.start(job, batch.BatchAuthorization(frozen.job_id, frozen.sha256, limit), runner=runner)
+        batch.start(job, batch.BatchAuthorization(frozen.job_id, frozen.sha256, limit), runner=runner, workers=1)
 
     exhausted = batch.status(job)
     assert len(runner.calls) == exhausted.calls_used == limit and runner.calls[-1] == _NEAR_LEAF
@@ -539,7 +539,7 @@ def test_reconciliation_calls_are_reserved_against_the_cumulative_limit(tmp_path
     assert not (job / "reconciled").exists()
 
     renewed = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    ready = batch.resume(job, renewed, runner=runner)
+    ready = batch.resume(job, renewed, runner=runner, workers=1)
     assert ready.state.outputs_ready and ready.completed_outputs == ("reconcile", "export")
     assert runner.calls[limit:] == [_NEAR_LEAF]
     assert ready.calls_used == limit + 1 and ready.calls_remaining == frozen.proposed_call_limit - limit - 1
@@ -564,7 +564,7 @@ def test_interrupted_reconciliation_resumes_in_a_new_attempt_with_authorization(
     runner.interrupt_at = _NEAR_LEAF
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, authorization, runner=runner)
+        batch.start(job, authorization, runner=runner, workers=1)
 
     interrupted = batch.status(job)
     assert interrupted.state.status == "interrupted" and not interrupted.state.outputs_ready
@@ -581,11 +581,11 @@ def test_interrupted_reconciliation_resumes_in_a_new_attempt_with_authorization(
         batch.BatchAuthorization("f" * 32, frozen.sha256, frozen.proposed_call_limit),
     ):
         with pytest.raises(BatchError, match="authorization"):
-            batch.resume(job, approval, runner=_no_dispatch)
+            batch.resume(job, approval, runner=_no_dispatch, workers=1)
     assert batch.status(job).calls_used == 7
 
     runner.interrupt_at = None
-    ready = batch.resume(job, authorization, runner=runner)
+    ready = batch.resume(job, authorization, runner=runner, workers=1)
     assert ready.state.outputs_ready and ready.state.status == "completed"
     assert runner.calls[7:] == [_NEAR_LEAF]
     assert ready.calls_used == 8
@@ -616,10 +616,10 @@ def test_prepared_reconciliation_is_promoted_without_new_calls(tmp_path, monkeyp
     with monkeypatch.context() as patch:
         patch.setattr(batch_publish.os, "rename", rename)
         with pytest.raises(KeyboardInterrupt):
-            batch.start(job, authorization, runner=runner)
+            batch.start(job, authorization, runner=runner, workers=1)
     assert runner.calls[-1] == _NEAR_LEAF and batch.status(job).calls_used == 7
 
-    ready = batch.resume(job, authorization, runner=_no_dispatch)
+    ready = batch.resume(job, authorization, runner=_no_dispatch, workers=1)
     assert ready.state.outputs_ready and ready.calls_used == 7
     [promoted] = _reconcile_attempts(ready)
     assert promoted.status == "completed"
@@ -631,7 +631,7 @@ def test_transport_stop_halts_reconciliation_but_model_failures_degrade(tmp_path
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
     runner = _NearLeafFault(documents, TransportStop("the request must never be sent"))
     with pytest.raises(BatchError, match="must never be sent"):
-        batch.start(job, authorization, runner=runner)
+        batch.start(job, authorization, runner=runner, workers=1)
     stopped = batch.status(job)
     assert stopped.state.status == "failed" and not stopped.state.outputs_ready
     [failed] = _reconcile_attempts(stopped)
@@ -639,7 +639,7 @@ def test_transport_stop_halts_reconciliation_but_model_failures_degrade(tmp_path
 
     # An engine failure is an ordinary model outcome: its cluster needs a human.
     runner.fault = (1, "")
-    ready = batch.resume(job, authorization, runner=runner)
+    ready = batch.resume(job, authorization, runner=runner, workers=1)
     assert ready.state.outputs_ready and ready.calls_used == 8
     assert runner.calls[6:] == [_NEAR_LEAF, _NEAR_LEAF]
     _, completed = _reconcile_attempts(ready)
@@ -675,15 +675,15 @@ def test_resumed_reconciliation_keeps_the_batch_identity_of_an_uninterrupted_run
     shutil.copytree(job, copy)
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
     assert batch.status(copy).plan == frozen
-    assert batch.start(copy, authorization, runner=_FakeRunner(documents)).state.outputs_ready
+    assert batch.start(copy, authorization, runner=_FakeRunner(documents), workers=1).state.outputs_ready
     uninterrupted = _load(copy / "reconciled/results.json")
 
     runner = _FakeRunner(documents)
     runner.interrupt_at = _NEAR_LEAF
     with pytest.raises(KeyboardInterrupt):
-        batch.start(job, authorization, runner=runner)
+        batch.start(job, authorization, runner=runner, workers=1)
     runner.interrupt_at = None
-    ready = batch.resume(job, authorization, runner=runner)
+    ready = batch.resume(job, authorization, runner=runner, workers=1)
     stopped, completed = _reconcile_attempts(ready)
     assert stopped.status == "interrupted" and completed.status == "completed"
     resumed = _load(job / "reconciled/results.json")
@@ -736,7 +736,7 @@ def test_near_leaf_merges_match_the_standalone_engine(tmp_path, monkeypatch):
     reconcile_model = frozen.settings.reconcile
     runner = _NearLeafMerge(documents)
     authorization = batch.BatchAuthorization(frozen.job_id, frozen.sha256, frozen.proposed_call_limit)
-    done = batch.start(job, authorization, runner=runner)
+    done = batch.start(job, authorization, runner=runner, workers=1)
     assert done.state.outputs_ready and done.completed_outputs == ("reconcile", "export")
     near_leaf_calls = [leaves for kind, leaves in runner.calls if kind == "near_leaf"]
     assert near_leaf_calls == [("US Large Cap", "US Small Cap", "US Large Cap", "US Small Cap")]

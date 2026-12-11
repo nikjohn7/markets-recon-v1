@@ -112,10 +112,26 @@ Start the approved batch with the configured model runner.
 .venv/bin/python -m marketsrecon.batch_cli start --authorization "$JOB_DIR/batch-approval.json" --job-dir "$JOB_DIR/batch"
 ```
 
+Start and resume process up to three units at once by default, each in its
+own worker process. Set `--workers N` to change this, for example
+`--workers 6`; `--workers 1` processes one unit at a time in the command's own
+process. The value is an execution setting, not part of the plan, so it can
+differ between start and resume under the same approval. Every model call from
+every worker is reserved against the cumulative call limit by the one
+process that writes the job's records, and no call starts once the limit is
+exhausted. Reconciliation and export run once, after every unit has
+finished, and read the units in manifest order, so results do not depend on
+the worker count or on the order in which units finish. If a unit fails, no
+new unit starts; units already running finish and keep their checkpoints,
+and the command then reports the failure. Ctrl-C, or stopping the command's
+process, stops every worker, and each interrupted unit restarts in a new
+attempt on resume.
+
 Run status in another terminal to inspect progress offline. Its JSON shows
 job and per-source status, attempts, completed outputs, review status, output
-readiness, and calls used and remaining. The limit and remaining count are
-`null` until the batch approval is recorded.
+readiness, and calls used and remaining. Each unit attempt records the worker
+count of its run, and `workers` shows the count from the latest one. The
+limit and remaining count are `null` until the batch approval is recorded.
 
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli status --job-dir "$JOB_DIR/batch"
@@ -168,9 +184,13 @@ passing `ExtractionSettings` to `batch.plan`, and are frozen as given.
 - **Binder.** A summary plan that includes the binder formats its Markdown
   with nested bullets, subheadings, and inline code spans by default. Add
   `--no-format-markdown` to turn it off.
-- **Call limit.** The proposed limit budgets two full passes of every source
-  with repairs, plus a reconciliation allowance of two passes of near-leaf
-  requests with their repairs, one request for every four sources.
+- **Call limit.** The proposal allows 20 calls per Markdown chunk under the
+  plan's text layout and 20 per possible chunk of flagged PDF pages. For a
+  paired PDF, the plan counts physical pages and allows half that number of
+  chunks, rounded up. For example, a nine-page PDF could have five separate
+  chunks if only the odd pages are flagged. An empty or unreadable PDF counts
+  as one chunk. The proposal also includes grouping calls and two passes of
+  near-leaf requests with repairs, one request per four sources per pass.
 
 The default model transport runs one CLI process per call:
 
@@ -195,10 +215,10 @@ explicit message. Freeze a new plan in a new job directory.
 
 ## Summarize a completed batch
 
-A summary run produces per-source digests, firm pages, and the Word binder
-from a batch's authoritative results. It is a separate run with its own plan,
-approval, and call limit. It never repeats extraction or reconciliation, and
-it never changes the batch's own records. The batch's reconciled results stay
+A summary run produces per-source digests from a batch's authoritative
+results. The plan can also include firm pages and a Word binder. Each summary
+run has its own approval and call limit. It leaves the batch's records intact
+and never repeats extraction or reconciliation. The reconciled results stay
 available for review while summaries are pending.
 
 ### Freeze a summary plan
@@ -264,6 +284,13 @@ interrupted command exits with status 130 and keeps the finished work.
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli summary start --summary client-binder --authorization "$JOB_DIR/summary-approval.json" --job-dir "$JOB_DIR/batch"
 ```
+
+Summary start and resume take the same `--workers N` option, with the same
+default of three. Up to N digests run at once, followed by up to N firm pages
+at a time if the plan includes them. When the binder stage is selected, the
+service builds the binder once, after verifying every firm page. Digest and
+firm page attempts record the worker count, and summary status shows it as
+`workers`.
 
 Run status in another terminal to inspect progress offline. Its JSON shows
 the summary state and output readiness, the selected stages, each stage's
