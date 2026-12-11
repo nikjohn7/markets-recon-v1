@@ -100,8 +100,11 @@ def _render(
         "live_line": ov.live_line(view), "calls_line": ov.calls_line(view),
         "bar_label": f"{fmt_int(view.units_done)} of {fmt_int(view.units)} units",
         "meta_line": (ov.running_meta(store, bid, view) if page_state == "running"
-                      else ov.stopped_meta(status, view) if page_state in {"interrupted", "failed"} else None),
-        "run_time": ov.run_time(status, view), "finished_at": finished_at,
+                      else ov.stopped_meta(store, bid, record, status, view) if page_state in {"interrupted", "failed"}
+                      else None),
+        "run_time_line": (ov.run_time_line(ov.run_spans(store, bid, record, status, view), ov.run_time(status, view))
+                          if page_state == "finished" else None),
+        "finished_at": finished_at,
         "finished": finished, "failed_units": failed_units,
         "interrupted_detail": ov.interrupted_detail(view, counts),
         "page_banners": _page_banners(store, bid, record, view, page_state),

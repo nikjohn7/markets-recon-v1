@@ -390,6 +390,68 @@ def run_time(status: BatchStatus, view: BatchView) -> float | None:
     return total
 
 
+def run_spans(data: DataDir, bid: str, record: dict, status: BatchStatus, view: BatchView,
+              ) -> list[tuple[datetime, datetime]]:
+    """(start, end) of each start or resume run that did work, oldest first.
+
+    A run's window runs from its recorded start to the next run's start. It
+    counts only if a unit, reconcile or export attempt started in that window,
+    so a run refused before any work is left out. It ends when its worker
+    recorded the end; a run without that record ends at its last attempt, or
+    now while it is still running.
+    """
+    runs = sorted(
+        (run for run in record.get("runs", []) if run.get("summary_id") is None
+         and run.get("operation") in worker.BATCH_OPERATIONS and _when(run.get("started_at"))),
+        key=lambda run: _when(run["started_at"]),
+    )
+    attempts = [(_when(attempt.started_at), _when(attempt.ended_at)) for attempt in status.attempts
+                if attempt.stage in _RUN_STAGES and _when(attempt.started_at)]
+    spans = []
+    for index, run in enumerate(runs):
+        start = _when(run["started_at"])
+        following = _when(runs[index + 1]["started_at"]) if index + 1 < len(runs) else None
+        inside = [(begun, ended) for begun, ended in attempts
+                  if begun >= start and (following is None or begun < following)]
+        if not inside:
+            continue
+        outcome = worker.run_outcome(data, bid, run["run_id"])
+        end = _when(outcome.get("ended_at")) if outcome else None
+        if end is None:
+            ends = [ended for _, ended in inside if ended is not None]
+            if view.running and following is None:
+                end = datetime.now(timezone.utc)
+            elif ends:
+                end = max(ends)
+            else:
+                continue
+        spans.append((start, max(start, end)))
+    return spans
+
+
+def run_time_line(spans: list[tuple[datetime, datetime]], fallback: float | None) -> str:
+    """"Run time 5 h 03 min over 2 runs (09:12–11:04, 1 h 52 min; resumed 11:20–14:31, 3 h 11 min)".
+
+    Without recorded runs (a batch run from the terminal), the time covered
+    by its attempts is shown instead.
+    """
+    if not spans:
+        if fallback is None:
+            return f"Run time {DASH}"
+        return f"Run time {fmt_duration(fallback)} (sum of attempt times)"
+    total = sum(((end - start).total_seconds() for start, end in spans), 0.0)
+    days = {moment.astimezone().date() for span in spans for moment in span}
+    clock = fmt_time if len(days) == 1 else fmt_datetime
+    parts = []
+    for index, (start, end) in enumerate(spans):
+        part = f"{clock(start)}–{clock(end)}"
+        if len(spans) > 1:
+            part += f", {fmt_duration(end - start)}"
+        parts.append(part if index == 0 else f"resumed {part}")
+    runs = f" over {len(spans)} runs" if len(spans) > 1 else ""
+    return f"Run time {fmt_duration(total)}{runs} ({'; '.join(parts)})"
+
+
 def calls_line(view: BatchView) -> str:
     return f"{fmt_int(view.calls_used)} of {fmt_int(view.call_limit)} calls used"
 
@@ -413,13 +475,19 @@ def running_meta(data: DataDir, bid: str, view: BatchView) -> str:
     return " · ".join(parts)
 
 
-def stopped_meta(status: BatchStatus, view: BatchView) -> str:
-    """"Ran 1 h 52 min (sum of attempt times) · Workers: 3" for Interrupted and Failed."""
-    seconds = run_time(status, view)
+def stopped_meta(data: DataDir, bid: str, record: dict, status: BatchStatus, view: BatchView) -> str:
+    """"Ran 3 h 11 min over 2 runs · Workers: 3" for Interrupted and Failed."""
+    spans = run_spans(data, bid, record, status, view)
     parts = []
     if view.state == "failed" and view.cause != "call_limit":
         parts.append(f"Ended {fmt_datetime(status.state.updated_at)}")
-    parts.append(f"Ran {fmt_duration(seconds)} (sum of attempt times)" if seconds is not None else f"Ran {DASH}")
+    if spans:
+        total = sum(((end - start).total_seconds() for start, end in spans), 0.0)
+        runs = f" over {len(spans)} runs" if len(spans) > 1 else ""
+        parts.append(f"Ran {fmt_duration(total)}{runs}")
+    else:
+        seconds = run_time(status, view)
+        parts.append(f"Ran {fmt_duration(seconds)} (sum of attempt times)" if seconds is not None else f"Ran {DASH}")
     parts.append(f"Workers: {fmt_int(view.workers) if view.workers else DASH}")
     return " · ".join(parts)
 

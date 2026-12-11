@@ -70,6 +70,12 @@
         {%- endif %}
       </div>
       {%- endif %}
+      {%- if (g.notes_lines or g.request) and g.state != "resolving" %}
+      <div class="row gap-sm">
+        <button type="button" class="btn btn--secondary btn--compact" data-dialog-open="remove-notes-dialog" aria-haspopup="dialog">Remove group notes</button>
+        <p class="text-body-sm text-muted">Build the plan without notes. Companion groups can still come from the CSV's group column.</p>
+      </div>
+      {%- endif %}
     </section>
   </li>
 
@@ -204,5 +210,19 @@
     </section>
   </li>
 </ol>
+{%- if (g.notes_lines or g.request) and g.state != "resolving" %}
+{% call ui.dialog("remove-notes-dialog", "Remove group notes?", "The notes, the grouping request and any resolved groups are set aside, and the plan is built without them. To group by notes again, upload them and resolve them again.") %}
+<form method="post" action="/batches/{{ bid }}/group-notes/remove">
+  {{ ui.csrf_field() }}
+  <div class="dialog__body">
+    <p class="text-body-md">Nothing is deleted. A grouping call already made stays recorded with the set-aside notes.</p>
+  </div>
+  <div class="dialog__actions">
+    <button type="button" class="btn btn--secondary" data-dialog-close autofocus>Keep notes</button>
+    <button type="submit" class="btn btn--primary">Remove group notes</button>
+  </div>
+</form>
+{% endcall %}
+{%- endif %}
 {% endblock %}
 {% block scripts %}<script src="/static/batches.js"></script>{% endblock %}

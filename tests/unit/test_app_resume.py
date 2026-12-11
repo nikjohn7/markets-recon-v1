@@ -73,6 +73,7 @@ def test_stop_running_batch_then_resume_to_finished(tmp_path):
         assert finished["counts"]["done"] == finished["units_total"]
         page = client.get(f"/batches/{bid}").text
         assert "Finished" in page and "results from" in page and "Plan summaries" in page
+        assert "over 2 runs" in page and "; resumed " in page
     finally:
         if gate.exists():
             gate.unlink()

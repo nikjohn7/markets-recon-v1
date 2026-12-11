@@ -26,6 +26,7 @@ import threading
 import time
 import traceback
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -331,10 +332,12 @@ def start_run(
         for run in _runs(record, summary_id, None):
             if _alive_without_outcome(data, bid, run):
                 raise busy()
+        # Taken before launch at full precision, so it precedes every attempt the run makes.
+        started = datetime.now(timezone.utc).isoformat()
         pid = data.launcher.launch(request)
         record.setdefault("runs", []).append({
             "run_id": run_id, "operation": operation, "summary_id": summary_id, "pid": pid,
-            "started_at": now_iso(), "stop_requested_at": None,
+            "started_at": started, "stop_requested_at": None,
         })
     return run_id
 

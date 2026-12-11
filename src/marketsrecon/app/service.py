@@ -7,21 +7,23 @@ service does not store (names, frozen/approved/stop times, run records).
 """
 from __future__ import annotations
 
+import os
 import re
 import secrets
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from marketsrecon import batch
 from marketsrecon.batch_groups import read_grouping_request
 from marketsrecon.batch_plan import BatchError, BatchPlan, access_in_use, check_model_access
-from marketsrecon.batch_store import JobStore
+from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.batch_workers import validate_workers
 from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan
 from marketsrecon.summary_store import SummaryStore
 
 from marketsrecon.app import worker
-from marketsrecon.app.errors import AppError, classify, invalid
+from marketsrecon.app.errors import AppError, busy, classify, invalid
 from marketsrecon.app.formatting import fmt_datetime, fmt_int
 from marketsrecon.app.storage import DataDir, now_iso, outputs_for, valid_summary_id, write_json
 
@@ -269,6 +271,58 @@ def preview_group_notes(data: DataDir, bid: str):
     with data.edit_batch(bid) as entry:
         entry["grouping"] = {"request_sha256": request.sha256, "approved_at": None, "approval": None}
     return request
+
+
+def remove_group_notes(data: DataDir, bid: str) -> Path | None:
+    """Set a draft's group notes aside so its plan can be built without them.
+
+    The service keeps a previewed grouping request in the job directory, and
+    planning without notes is refused while one exists. Before a plan is
+    frozen, that directory holds only the grouping request and any resolution
+    records. The notes and that directory move together to
+    `discarded/<time>/` in the batch folder, and nothing is deleted: a
+    recorded grouping call stays with its records. The next plan starts a new
+    job. Returns the folder they moved to, or None when there was nothing to move.
+    """
+    frozen = invalid("The plan is frozen. Group notes cannot change; create a new batch.", "Removal refused.")
+    with data.edit_batch(bid) as entry:
+        if entry.get("frozen_at"):
+            raise frozen
+        if worker.live_run(data, bid) is not None:
+            raise busy()
+        notes, job = data.group_notes_path(bid), data.job_dir(bid)
+        if job.is_symlink():
+            raise frozen
+        stamp = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
+        target = data.batch_dir(bid) / "discarded" / stamp
+        if not job.exists():
+            entry["grouping"] = None
+            if not (notes.exists() or notes.is_symlink()):
+                return None
+            _set_aside(target, [notes])
+            return target
+        # The job's own writer lock keeps a plan or preview from writing while the folder moves.
+        try:
+            with JobStore(job).writer() as writer:
+                try:
+                    planned = writer.read_plan(missing_ok=True) is not None
+                except (BatchError, OSError):
+                    planned = True
+                if planned:
+                    raise frozen
+                entry["grouping"] = None
+                _set_aside(target, [path for path in (notes, job) if path.exists() or path.is_symlink()])
+        except JobBusy:
+            raise busy() from None
+        return target
+
+
+def _set_aside(target: Path, paths: list[Path]) -> None:
+    """Move each path into `target`, a new private folder; nothing is deleted."""
+    target.mkdir(mode=0o700, parents=True)
+    os.chmod(target.parent, 0o700)
+    for path in paths:
+        os.replace(path, target / path.name)
 
 
 def _approval_file(data: DataDir, bid: str, prefix: str, payload: dict) -> Path:

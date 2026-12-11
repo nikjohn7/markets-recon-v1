@@ -10,6 +10,7 @@ URL map (every router follows it; `bid` is a 12-hex batch ID, `sid` a summary ID
     GET  /batches/{bid}/group-notes               group notes: preview, 1-call approval, resolved groups
     POST /batches/{bid}/group-notes               upload notes + preview grouping request
     POST /batches/{bid}/group-notes/approve       approve the 1-call grouping request and resolve it in the background
+    POST /batches/{bid}/group-notes/remove        set the draft's notes and grouping records aside (nothing deleted)
     POST /batches/{bid}/plan                      freeze the plan -> redirect to overview
     GET  /batches/{bid}                           overview in every state (draft redirects to /setup)
     GET  /batches/{bid}/progress.json             polling data for the running overview

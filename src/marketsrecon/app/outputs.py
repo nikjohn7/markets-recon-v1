@@ -355,8 +355,7 @@ class SummaryRun:
     def remain_line(self) -> str | None:
         if not self.status or self.status.call_limit is None:
             return None
-        return (f"Resume uses the existing approval. {fmt_int(self.status.calls_remaining)} of "
-                f"{fmt_int(self.status.call_limit)} calls remain.")
+        return "Resume uses the existing approval."
 
     @property
     def done_at(self) -> str | None:

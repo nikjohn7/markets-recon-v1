@@ -46,7 +46,7 @@ GROUP_OPERATIONS = ("group_resolve",)
 BUSY_KINDS = frozenset({"busy", "batch_busy", "summary_running"})
 GROUPING_LINE = ("Resolving group notes makes 1 GPT call through the signed-in Codex CLI (subscription), "
                  "whatever the batch's model access.")
-RESOLVE_REASON = "Resolve the group notes to build the plan."
+RESOLVE_REASON = "Resolve the group notes, or remove them, to build the plan."
 
 
 # --------------------------------------------------------------------------- #
@@ -555,6 +555,21 @@ async def preview_notes(request: Request, bid: str):
         return render(request, "batch_group_notes.html", _notes_context(data_dir, bid, error=error),
                       status_code=error.status_code)
     return redirect(f"/batches/{bid}/group-notes")
+
+
+@router.post("/batches/{bid}/group-notes/remove")
+async def remove_notes(request: Request, bid: str):
+    data_dir = data(request)
+    await request.form()
+    if _draft(data_dir, bid) is None:
+        return redirect(f"/batches/{bid}")
+    try:
+        await run_in_threadpool(service.remove_group_notes, data_dir, bid)
+    except Exception as exc:
+        error = classify(exc)
+        return render(request, "batch_group_notes.html", _notes_context(data_dir, bid, error=error),
+                      status_code=error.status_code)
+    return redirect(f"/batches/{bid}/setup")
 
 
 @router.post("/batches/{bid}/group-notes/approve")

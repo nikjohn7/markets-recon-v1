@@ -104,7 +104,7 @@
   <section class="card" aria-labelledby="resume-heading">
     <h2 class="text-headline-md" id="resume-heading">Resume</h2>
     <div class="stack stack--xs text-body-md tabular" id="resume-desc">
-      <p>Resume uses the existing approval. {{ view.calls_remaining | count }} of {{ view.call_limit | count }} calls remain.</p>
+      <p>Resume uses the existing approval.</p>
       <p>Unfinished units rerun; finished and failed sources are kept.</p>
     </div>
     {%- if page_state == "failed" %}
@@ -123,7 +123,7 @@
       {%- endif %}
     </form>
     {%- if needs_limit %}
-    <p class="disabled-reason tabular" id="resume-reason">No calls remain under the approved limit ({{ view.calls_used | count }} of {{ view.call_limit | count }} used). Approve a higher limit to resume.</p>
+    <p class="disabled-reason tabular" id="resume-reason">The call limit is reached ({{ view.calls_used | count }} of {{ view.call_limit | count }} calls used). Approve a higher limit to resume.</p>
     {%- if view.cause != "call_limit" %}
     <p><button type="button" class="btn btn--secondary" data-dialog-open="limit-dialog" aria-haspopup="dialog">Approve a higher limit</button></p>
     {%- endif %}
@@ -143,7 +143,7 @@
       <p class="text-body-sm text-muted tabular" id="meta-line">{{ meta_line }}</p>
       {%- elif page_state == "finished" %}
       <p class="text-body-md tabular">Finished {{ finished_at | datetime }} · {{ calls_line }}</p>
-      <p class="text-body-sm text-muted tabular">Run time {{ run_time | duration }}{% if run_time is not none %} (sum of attempt times){% endif %}</p>
+      <p class="text-body-sm text-muted tabular">{{ run_time_line }}</p>
       {%- else %}
       <p class="text-body-md tabular">{{ live_line }}</p>
       <p class="text-body-sm text-muted tabular">{{ meta_line }}</p>

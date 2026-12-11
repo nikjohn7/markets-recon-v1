@@ -96,15 +96,28 @@ check of each page.
   run folder for its lifetime, and the app treats a run it did not start as
   live only while that lock is held. Comments also cited documents outside
   the repository; they now state the behavior directly.
+- **Owner follow-up.**
+  - The overview shows run time per start or resume run, for example
+    "Run time 5 h 03 min over 2 runs (09:12–11:04, 1 h 52 min; resumed
+    11:20–14:31, 3 h 11 min)". A batch run from the terminal, with no app
+    run records, shows the time its attempts cover.
+  - Uploaded group notes can be removed before the plan is frozen. The
+    service keeps a previewed grouping request in the draft's job directory
+    and refuses a plan without notes while one exists, so the notes and that
+    directory move together, under the job's own lock, to `discarded/<time>/`
+    in the batch folder. Nothing is deleted, and a grouping call already made
+    stays recorded there. The next plan starts a new job. Independent review
+    of this change found no critical issue.
+  - Pages show calls used against the approved limit and no longer show
+    calls remaining.
+  - The stop-and-resume test also checks the per-run time line.
 - **Not implemented, with reasons.**
-  - The summary plan form has no binder formatting choice. The app's summary
-    plan call uses the default, which formats Markdown, and the frozen plan
-    shows the value.
+  - The summary plan form has no binder formatting choice. The Word binder
+    (`.docx`) turns firm-page Markdown lists, subheadings, and code spans
+    into Word formatting by default, and the frozen plan shows the value.
   - While a batch runs or is interrupted, a failed document's reason reads
     "Document failed" without its message. The message comes from the
     results file once it is published.
-  - The finished overview shows run time as the sum of attempt times, not
-    per run.
   - A failed ingest says "Fix the file and include it in a new batch.",
     because the recorded failure does not say whether the Markdown or the
     PDF was unreadable. A review reason without display text shows its code.
@@ -115,15 +128,12 @@ check of each page.
     page rather than on a page of their own. Summaries planned with the
     terminal command are listed read-only, because summary pages need the
     app's record of the plan.
-  - Uploaded group notes cannot be removed. Until they are resolved, Build
-    plan stays disabled.
   - Companion group counts appear in the companion groups panel and the
     validation summary, not as warning rows.
   - On the home list, a batch that is busy keeps its last known status only
     while the app keeps running.
   - A batch without a plan shows a neutral "Draft" status with "Plan not
     built".
-  - Pages show calls used and remaining from the call ledger. They do not
-    total the token usage and cost that API-mode call records hold when the
-    provider reports them. No time estimates or typical-usage figures are
-    shown, because V1 does not record them.
+  - Pages do not total the token usage and cost that API-mode call records
+    hold when the provider reports them. No time estimates or typical-usage
+    figures are shown, because V1 does not record them.
