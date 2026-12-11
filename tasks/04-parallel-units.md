@@ -101,16 +101,17 @@ Ran from the repository root on 2026-12-11.
 | --- | --- |
 | `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit` | 1,501 passed and 661 subtests passed; 8 failed and 43 errors, all from plans built over deliberately unreadable synthetic text. |
 | `.venv/bin/python -B -m pytest -q -p no:cacheprovider` over the 18 batch, summary, transport, and worker test files | 334 passed after the fix below. |
+| `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit`, final run on the committed change | 1,552 passed and 661 subtests passed, with zero failures. |
 | `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 64 provenance inputs, and the absence of deferred modules. |
 
-The full suite ran once. Its failures came from the new chunk count, which
+The first full run's failures came from the new chunk count, which
 raised a plan error for synthetic sources whose text is deliberately not
 UTF-8 so that ingest fails them. Such text now counts as one chunk. The
 re-run covered every test file that builds a batch or summary plan or runs
 workers, including `tests/unit/test_batch_workflow.py`,
 `tests/unit/test_summary_cli.py`, `tests/unit/test_summary_digests.py`,
 `tests/unit/test_summary_pages.py`, `tests/unit/test_batch_workers.py`, and
-`tests/unit/test_batch_foundation.py`.
+`tests/unit/test_batch_foundation.py`. A final full run on the committed change passed cleanly.
 
 The new worker test fails when the coordinator does not kill the reported
 CLI process groups and passes with it.
