@@ -157,10 +157,11 @@ for source failures in the published results.
 ## Default configuration
 
 A new batch plan freezes the production profile below, and the plan output
-shows every effective value. The operator `plan` command has no model or stage
-override flags; it chooses only [model access](#model-access). Overrides are
-available only through the Python batch service, by passing
-`ExtractionSettings` to `batch.plan`, and are frozen as given.
+shows every effective value. The operator `plan` command chooses
+[model access](#model-access). Its only model override is
+`--api-model STAGE=MODEL_ID`, which sets the provider model ID for a stage
+using API access. To override other model or stage settings, pass
+`ExtractionSettings` to the Python service's `batch.plan`.
 
 | Stage | Engine | Model | Effort | Notes |
 | --- | --- | --- | --- | --- |
@@ -245,10 +246,11 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   `start` and `resume`. Keys are never written to the plan, call records,
   status or error messages. A plan, start or resume in API mode with a
   missing key fails before any model call.
-- **Base URL.** In GPT API mode the plan freezes `OPENAI_BASE_URL` as set at
-  plan time, or `https://api.openai.com/v1` when it is unset. If
-  `OPENAI_BASE_URL` is later set to a different URL, start and resume fail;
-  freeze a new plan to change it.
+- **Base URL.** GPT API mode requires HTTPS for every endpoint, including
+  local gateways. The plan freezes `OPENAI_BASE_URL` or, when unset,
+  `https://api.openai.com/v1`. If `OPENAI_BASE_URL` is later set to a
+  different URL, start and resume fail. Freeze a new plan to change it.
+  Both API clients refuse redirects. Use the provider's final endpoint.
 - **Model IDs.** API mode sends each stage's planned model ID unless
   `--api-model STAGE=MODEL_ID` names the provider's ID for that stage, for
   example for OpenRouter's vendor-prefixed names. Repeat it per stage. Batch
@@ -311,9 +313,9 @@ stage. Add `--title TEXT` to set the binder title. The binder formats nested
 bullets, subheadings, and inline code spans by default; add
 `--no-format-markdown` to keep the Markdown as plain text. `--title` and
 `--format-markdown` are refused when the binder stage is not selected.
-The summary plan chooses its own [model access](#model-access) with the same
-`--claude-access`, `--gpt-access` and `--api-model` options, using the
-`digest` and `firm_page` stages. It does not inherit the batch plan's modes.
+The `summary plan` command chooses [model access](#model-access) independently
+of the batch plan. Both `digest` and `firm_page` use Claude. Choose the mode
+with `--claude-access` and, in API mode, set provider IDs with `--api-model`.
 
 The plan runs offline and prints the summary plan hash, batch job ID, summary
 ID, and the frozen plan. The plan freezes the batch plan hash, the verified

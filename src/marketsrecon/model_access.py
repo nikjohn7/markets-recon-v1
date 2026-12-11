@@ -53,15 +53,15 @@ class ModelAccessError(ValueError):
 
 
 def normalize_base_url(value: str) -> str:
-    """An http(s) base URL without credentials, query or fragment, and no trailing slash."""
+    """An HTTPS base URL without credentials, query or fragment, and no trailing slash."""
     text = value.strip() if isinstance(value, str) else ""
     try:
         parts = urlsplit(text)
     except ValueError:
         parts = None
-    if (parts is None or parts.scheme not in ("https", "http") or not parts.hostname or parts.username is not None
+    if (parts is None or parts.scheme != "https" or not parts.hostname or parts.username is not None
             or parts.password is not None or parts.query or parts.fragment or any(ch.isspace() for ch in text)):
-        raise ModelAccessError(f"{OPENAI_BASE_URL_ENV} must be an http or https URL without credentials or a query")
+        raise ModelAccessError(f"{OPENAI_BASE_URL_ENV} must be an HTTPS URL without credentials, query or fragment")
     return text.rstrip("/")
 
 
@@ -78,8 +78,11 @@ class ModelAccess:
     def from_payload(cls, payload: Any) -> ModelAccess:
         if not isinstance(payload, dict) or set(payload) != _FIELDS or not isinstance(payload["api_models"], list):
             raise ModelAccessError("Invalid frozen model access")
+        for entry in payload["api_models"]:
+            if not isinstance(entry, list) or len(entry) != 2 or not all(isinstance(item, str) for item in entry):
+                raise ModelAccessError("Frozen API model entries must be pairs of stage and model ID strings")
         return cls(payload["claude"], payload["gpt"], payload["gpt_base_url"],
-                   tuple(tuple(entry) for entry in payload["api_models"]))
+                   tuple((stage, model_id) for stage, model_id in payload["api_models"]))
 
     @property
     def is_default(self) -> bool:

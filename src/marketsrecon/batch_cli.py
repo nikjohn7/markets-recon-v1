@@ -51,12 +51,12 @@ def _api_model(value: str) -> tuple[str, str]:
     return stage.strip(), model_id.strip()
 
 
-def _access_options(stages: tuple[str, ...]) -> argparse.ArgumentParser:
+def _access_options(stages: tuple[str, ...], *families: str) -> argparse.ArgumentParser:
     access = argparse.ArgumentParser(add_help=False)
-    for family, label in (("claude", "Claude"), ("gpt", "GPT")):
+    for family in families:
         access.add_argument(
-            f"--{family}-access", choices=ACCESS_MODES, default=SUBSCRIPTION,
-            help=f"how {label} steps reach their models: the subscription CLI or the provider API "
+            f"--{family.lower()}-access", choices=ACCESS_MODES, default=SUBSCRIPTION,
+            help=f"how {family} steps reach their models: the subscription CLI or the provider API "
             f"(default: {SUBSCRIPTION})",
         )
     access.add_argument(
@@ -66,11 +66,11 @@ def _access_options(stages: tuple[str, ...]) -> argparse.ArgumentParser:
     return access
 
 
-def _access_choices(args: argparse.Namespace) -> dict:
+def _api_models(args: argparse.Namespace) -> dict[str, str]:
     models = dict(args.api_model)
     if len(models) != len(args.api_model):
         raise BatchError("Give each stage at most one --api-model")
-    return {"claude_access": args.claude_access, "gpt_access": args.gpt_access, "api_models": models}
+    return models
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser(
-        "plan", parents=[job, sources, _access_options(tuple(API_MODEL_STAGES))],
+        "plan", parents=[job, sources, _access_options(tuple(API_MODEL_STAGES), "Claude", "GPT")],
         help="freeze and preview a batch offline",
     )
     plan.add_argument("--group-notes", type=Path, help="UTF-8 notes with a verified grouping receipt")
@@ -119,7 +119,7 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
     )
     summary_commands = summary.add_subparsers(dest="summary_command", required=True)
     plan = summary_commands.add_parser(
-        "plan", parents=[job, summary_id, _access_options(tuple(SUMMARY_API_MODEL_STAGES))],
+        "plan", parents=[job, summary_id, _access_options(tuple(SUMMARY_API_MODEL_STAGES), "Claude")],
         help="freeze and preview a summary plan offline",
     )
     plan.add_argument(
@@ -145,7 +145,8 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
     if args.summary_command == "plan":
         plan = batch.plan_summary(
             args.job_dir, args.summary, stages=SUMMARY_THROUGH[args.through],
-            title=args.title, format_markdown=args.format_markdown, **_access_choices(args),
+            title=args.title, format_markdown=args.format_markdown,
+            claude_access=args.claude_access, api_models=_api_models(args),
         )
         return {"summary_plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
 
@@ -188,7 +189,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
     if args.command == "plan":
         outputs = ("reconcile",) if args.reconcile_only else DEFAULT_OUTPUTS
         plan = batch.plan(args.sources, args.job_dir, notes_path=args.group_notes, outputs=outputs,
-                          **_access_choices(args))
+                          claude_access=args.claude_access, gpt_access=args.gpt_access, api_models=_api_models(args))
         return {"plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
 
     if args.command == "status":

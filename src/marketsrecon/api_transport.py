@@ -54,22 +54,27 @@ from marketsrecon import page_render
 from marketsrecon.cli_transport import (
     CODEX_PDF_REFERENCE,
     DEFAULT_RATE_LIMIT_DELAY,
-    READ_OUTPUT_TOKENS,
-    TEXT_OUTPUT_TOKENS,
-    CallRejected,
-    CliTransport,
     ProviderOutput,
     RateLimited,
     TransportRequest,
     TransportResult,
-    TransportStop,
-    _stdin_bytes,
     attached_pages,
     page_image_notice,
     request_route,
     screen_request,
 )
 from marketsrecon.page_render import IMAGE_MAX_PAGES
+from marketsrecon.transport_inputs import (
+    READ_OUTPUT_TOKENS,
+    TEXT_OUTPUT_TOKENS,
+    CallRejected,
+    TransportStop,
+    claude_size,
+    codex_size,
+    private_copy,
+    recorded_pdf,
+    stdin_bytes,
+)
 
 ANTHROPIC = "anthropic"
 OPENAI_COMPATIBLE = "openai_compatible"
@@ -90,6 +95,7 @@ OPENAI_IMAGE_DETAIL = "high"
 DOCUMENT_REFERENCE = "the attached document"
 # Account, key, model-name and payment problems fail every call alike, so they stop the unit.
 STOP_STATUSES = frozenset({401, 402, 403, 404})
+UNKNOWN_MODEL_ERRORS = frozenset({"model_not_found", "model_not_found_error", "unknown_model"})
 # A Claude stream can fail after HTTP 200 with an error event; its type names the status it stands for.
 STREAM_ERROR_STATUSES = {"rate_limit_error": 429, "api_error": 500, "overloaded_error": 529}
 _COMPLETE = {"end_turn", "stop_sequence"}
@@ -199,6 +205,19 @@ def _dump(value: Any) -> Any:
     return dump(mode="json") if callable(dump) else value
 
 
+def _unknown_model_error(body: Any) -> bool:
+    """The SDK may unwrap the provider's error object before raising."""
+    if not isinstance(body, dict):
+        return False
+    for detail in (body, body.get("error")):
+        if isinstance(detail, dict):
+            for field in ("code", "type"):
+                value = detail.get(field)
+                if isinstance(value, str) and value.lower() in UNKNOWN_MODEL_ERRORS:
+                    return True
+    return False
+
+
 class ApiTransport:
     """Shared request handling; subclasses build and read one provider's requests."""
 
@@ -289,7 +308,7 @@ class ApiTransport:
                 document = Path(request.document_read).stat().st_size
             except OSError as exc:
                 raise TransportStop(f"the document to read is unavailable: {type(exc).__name__}") from None
-        self._size(_stdin_bytes(request.prompt), pages, 0, document)
+        self._size(stdin_bytes(request.prompt), pages, 0, document)
 
     def _size(self, prompt_bytes: int, pages: int, image_bytes: int, document_bytes: int | None) -> dict[str, int]:
         raise NotImplementedError
@@ -310,7 +329,7 @@ class ApiTransport:
                 pages = attached_pages(visual)
                 facts["requested_pages"] = list(visual.requested_pages)
                 facts["render_libraries"] = page_render.library_versions()
-                images = self._render(CliTransport._recorded_pdf(visual.pdf_path, scratch, request.input_file_hashes),
+                images = self._render(recorded_pdf(visual.pdf_path, scratch, request.input_file_hashes),
                                       pages, scratch)
                 facts["attached_pages"] = list(pages)
                 facts["images"] = [{"name": image.path.name, "page": image.page, "sha256": image.sha256,
@@ -320,11 +339,11 @@ class ApiTransport:
             elif route == "document_read":
                 original = Path(request.document_read)
                 document = scratch / f"document{original.suffix.lower()}"
-                facts["document_sha256"] = CliTransport._private_copy(original, document, request.input_file_hashes)
+                facts["document_sha256"] = private_copy(original, document, request.input_file_hashes)
                 prompt = outbound_prompt(request, original, DOCUMENT_REFERENCE)
             else:
                 prompt = outbound_prompt(request)
-            size = self._size(_stdin_bytes(prompt), len(images), sum(image.bytes for image, _ in images),
+            size = self._size(stdin_bytes(prompt), len(images), sum(image.bytes for image, _ in images),
                               document.stat().st_size if document is not None else None)
             params, settings = self._params(request, route, model_id, prompt, [data for _, data in images], document)
             size["request_bytes"] = len(json.dumps(params, ensure_ascii=False).encode("utf-8"))
@@ -383,10 +402,12 @@ class ApiTransport:
         error event's type, and its record keeps the 200 with the event type."""
         facts["http_status"] = status
         stream_error = None
-        if status < 400:
+        if 200 <= status < 300:
             detail = body.get("error") if isinstance(body, dict) else None
             stream_error = detail.get("type") if isinstance(detail, dict) else None
-            facts["stream_error_type"] = stream_error if isinstance(stream_error, str) else None
+            if not isinstance(stream_error, str):
+                stream_error = None
+            facts["stream_error_type"] = stream_error
             status = STREAM_ERROR_STATUSES.get(stream_error, 0)
             text = self.redact(f"{self.provider} API reported a {stream_error or 'stream'} error during the reply: "
                                f"{message}")
@@ -394,7 +415,7 @@ class ApiTransport:
             text = self.redact(f"{self.provider} API returned HTTP {status}: {message}")
         if status == 429 or status >= 500:
             failure: BaseException = RateLimited(text, _retry_delay(headers))
-        elif status in STOP_STATUSES:
+        elif status in STOP_STATUSES or _unknown_model_error(body):
             failure = ApiStop(text)
         else:
             failure = ApiCallError(text)
@@ -429,12 +450,13 @@ class AnthropicTransport(ApiTransport):
         import anthropic
 
         return anthropic.Anthropic(api_key=key, base_url=self.base_url, max_retries=0,
-                                   timeout=REQUEST_TIMEOUT_SECONDS)
+                                   timeout=REQUEST_TIMEOUT_SECONDS,
+                                   http_client=anthropic.DefaultHttpxClient(follow_redirects=False))
 
     def _size(self, prompt_bytes, pages, image_bytes, document_bytes):
         if pages > CLAUDE_IMAGE_MAX_PAGES:
             raise CallRejected(f"Claude page images exceed {CLAUDE_IMAGE_MAX_PAGES} pages")
-        size = CliTransport._claude_size(prompt_bytes, pages, document_bytes=document_bytes)
+        size = claude_size(prompt_bytes, pages, document_bytes=document_bytes)
         size["image_bytes"] = image_bytes
         return size
 
@@ -530,14 +552,15 @@ class OpenAICompatibleTransport(ApiTransport):
     def _new_client(self, key: str) -> Any:
         import openai
 
-        client = openai.OpenAI(api_key=key, base_url=self.base_url, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS)
+        client = openai.OpenAI(api_key=key, base_url=self.base_url, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS,
+                               http_client=openai.DefaultHttpxClient(follow_redirects=False))
         if self.base_url != OPENAI_API_URL:
             # The SDK fills these OpenAI account headers from the environment; other providers never get them.
             client.organization = client.project = None
         return client
 
     def _size(self, prompt_bytes, pages, image_bytes, document_bytes):
-        return CliTransport._codex_size(prompt_bytes, pages, image_bytes)
+        return codex_size(prompt_bytes, pages, image_bytes)
 
     def _check_request_bytes(self, size: int) -> None:
         if size > OPENAI_REQUEST_BYTES:

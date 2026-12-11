@@ -12,12 +12,13 @@ or interpretation.
 
 ## What was built
 
-- **Frozen setting.** Batch and summary plans freeze one mode for Claude
-  steps and one for GPT steps (`marketsrecon.model_access.ModelAccess`), set
-  with `--claude-access` and `--gpt-access` on `plan` and `summary plan`, or
-  the matching `batch.plan` and `batch.plan_summary` parameters. Modes can be
-  mixed. In GPT API mode the plan also freezes the base URL from
-  `OPENAI_BASE_URL`, or OpenAI's API when unset. `--api-model STAGE=MODEL_ID`
+- **Frozen setting.** The `plan` command accepts `--claude-access` and
+  `--gpt-access` independently. The `summary plan` command offers only
+  `--claude-access` because both summary stages use Claude. The Python
+  services `batch.plan` and `batch.plan_summary` can select access per
+  family for custom stage settings. Plans record these choices in
+  `marketsrecon.model_access.ModelAccess`. GPT API mode freezes the HTTPS
+  base URL from `OPENAI_BASE_URL`, or OpenAI's API when unset. `--api-model STAGE=MODEL_ID`
   freezes a provider model ID for one API-mode stage. A plan that keeps both
   defaults records nothing, so its content and hash are unchanged. Plan and
   status output show the modes in use as `model_access`. Switching needs a
@@ -30,7 +31,8 @@ or interpretation.
 - **Transport.** `marketsrecon.api_transport` sends Claude steps to the
   Anthropic Messages API and GPT steps to an OpenAI-compatible chat API
   through the official `anthropic` and `openai` SDKs, pinned in the
-  requirements files. `model_access.ModelAccessRunner` routes each request by
+  requirements files. Both clients disable redirects to keep request content
+  at the selected endpoint. `model_access.ModelAccessRunner` routes each request by
   engine to the CLI or API transport behind the existing runner interface,
   so authorization, call limits, workers and resume are unchanged. With
   default access the batch service keeps the engine's CLI transport as before.
@@ -40,19 +42,22 @@ or interpretation.
   reviewed page rendering, after the same private, hash-checked PDF copy
   (at most 5 per GPT call, as for Codex, and 20 per Claude call). A summary
   digest attaches its document. Every recorded input path in the prompt is
-  rewritten, and an attached file must be named. The shared request screens
-  (checker candidates, repair payload, source ledger) and the size screens
-  are the CLI transport's, plus a provider request-size limit.
+  rewritten, and an attached file must be named. Both transports use
+  `transport_inputs` for private copies, hash verification and size checks.
+  They also share checks for checker candidates, repair payloads and source
+  ledgers. API requests have an additional provider size limit.
 - **Replies and failures.** A reply must hold one complete text answer by the
   requested model, allowing a dated snapshot or vendor prefix in the reported
   name; truncation, refusal, tool use or another model fails the call. The
   SDKs' own retries are off. HTTP 429 and 5xx raise the transport's rate-limit
   error with the reported delay, so `llm.call_parsed` applies the existing
   rate-limit rule and reserves every attempt. HTTP 401, 402, 403 and 404 stop
-  the unit. Other provider errors and timeouts fail the call.
+  the unit. A structured unknown-model code or type also stops the unit on
+  other non-retryable replies. Other provider errors and timeouts fail the call.
 - **Records.** The attempt shape is unchanged. `transport` gains `mode` and
   `provider` for every call, and in API mode the base URL, provider model ID,
-  request settings, HTTP status and request ID. `raw_stdout` holds the
+  request settings and request ID when available. HTTP errors, refused
+  redirects and stream errors also record the HTTP status. `raw_stdout` holds the
   provider's JSON reply. Usage is the API's reported tokens; cost is recorded
   only when the provider reports it (for example OpenRouter's `usage.cost`).
 - **Docs.** The [README](../README.md#model-access) explains how to choose
@@ -82,10 +87,13 @@ a network.
    GPT steps to the frozen base URL with recorded-stage model IDs. A Claude
    stage ID with Claude on subscription is refused. A summary plan freezes
    Claude API mode and a firm-page model ID, and a default summary plan
-   records nothing.
+   records nothing. The summary command rejects `--gpt-access` and needs no
+   GPT key. Insecure GPT base URLs and malformed frozen model ID pairs fail
+   with a batch error.
 2. An Anthropic request built from a frozen plan carries two labelled page
    images whose hashes match the record, the notice, the stage model ID,
    adaptive thinking, the effort and the read output limit, and no local path.
+   A request for 21 pages fails before reservation or SDK dispatch.
 3. An OpenAI-compatible request uses the frozen custom base URL, the stage
    model ID, `reasoning_effort` and two image attachments, with no local path.
    Normalized usage and the provider-reported cost are recorded.
@@ -97,6 +105,9 @@ a network.
    reserved and recorded, and the success records usage with unknown cost. A
    second 429 is not retried again. A Claude stream that fails after HTTP 200
    with an overloaded event is retried like HTTP 529.
+6. HTTP 408 and 409 each fail one call without waiting or retrying. On HTTP
+   400, a structured unknown-model code or type stops the unit. The same
+   words in the message alone fail only that call.
 
 ## Review
 
@@ -118,9 +129,13 @@ handoff-rule breach. Its findings were resolved in code:
 HTTP 408 and 409 still fail the call without a retry, because only 429 and
 5xx count as transient.
 
+Follow-up review found that an HTTPS endpoint could redirect a request
+and its attachments to an HTTP destination. Both SDK clients now disable
+redirects. A redirect is recorded as an HTTP failure.
+
 ## Verification
 
-Ran from the repository root on 2026-12-11.
+Initial verification ran from the repository root on 2026-12-11.
 
 | Command | Outcome |
 | --- | --- |
@@ -129,6 +144,14 @@ Ran from the repository root on 2026-12-11.
 | `.venv/bin/python -B -m pytest -q -p no:cacheprovider` over `test_model_access.py`, `test_cli_transport.py` and `test_llm.py` after the review fixes | 112 passed. |
 | `.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/unit`, one full run | 1,573 passed and 661 subtests passed, with zero failures. |
 | `.venv/bin/python -B scripts/check_installed_package.py` | Passed. Verified help for 8 CLI entry points, 396 taxonomy leaves, 17 asset constants, 66 provenance inputs, and the absence of deferred modules. |
+
+After the model access review on 2026-12-11, one focused run of
+`.venv/bin/python -B -m pytest -q -p no:cacheprovider` passed all 19 tests.
+It covered `tests/unit/test_model_access.py` and the private document copy,
+changed document and PDF hashes, and read reserve boundary in
+`tests/unit/test_cli_transport.py`. The subsequent redirect change was
+reviewed by inspection. The new client assertions and HTTP 307 case were
+not run.
 
 No live model call was made. A live API-mode run over the five reference
 documents is a separate step that needs its own owner approval, frozen

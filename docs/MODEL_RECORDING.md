@@ -47,9 +47,11 @@ structured usage metadata become null. The original stdout preserves them.
 `anthropic` or `openai_compatible`), route and attached pages. In API mode,
 `raw_stdout` holds the provider's JSON reply, or the error body of a failed
 request, and `transport` also records the base URL, provider model ID,
-request settings, HTTP status and request ID. API keys are never recorded,
-and error text is scrubbed of them. `provider_reported_cost_usd` is set only
-when the provider reports a cost, and is otherwise null.
+request settings and request ID when available. Only HTTP error replies,
+refused redirects and stream error events include `http_status`. If a stream fails after
+HTTP 200, the record keeps 200 and the `stream_error_type`. API keys are
+never recorded, and error text is scrubbed of them. The field
+`provider_reported_cost_usd` is null unless the provider reports a cost.
 
 `index.json` contains `schema_version`, `run_id`, `record_count` and ordered
 `attempts`. Each entry identifies its file, call/attempt, stage, source/chunk,

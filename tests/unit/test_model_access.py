@@ -19,14 +19,16 @@ from marketsrecon.api_transport import (
     OPENAI_BASE_URL_ENV,
     OPENAI_KEY_ENV,
     AnthropicTransport,
+    ApiCallError,
     ApiStop,
     OpenAICompatibleTransport,
 )
 from marketsrecon.batch_cli import main as batch_cli
-from marketsrecon.batch_plan import BatchError
+from marketsrecon.batch_plan import BatchError, BatchPlan
 from marketsrecon.cli_transport import CliTransport, RateLimited
 from marketsrecon.model_access import ModelAccess, ModelAccessRunner
 from marketsrecon.recording import RecordingContext, VisualPdfRequest, jsonable
+from marketsrecon.transport_inputs import CallRejected
 from tests.summary_support import SyntheticSource, complete_batch, write_sources
 from tests.unit.test_page_render import MIXED, synthetic_pdf
 
@@ -96,6 +98,8 @@ class FakeOpenAI:
 
 def _factory(client, built):
     def build(**options):
+        with options.pop("http_client") as http_client:
+            assert http_client.follow_redirects is False
         built.append(options)
         return client
     return build
@@ -184,13 +188,51 @@ def test_plans_freeze_model_access_and_default_plans_are_unchanged(tmp_path, mon
     with pytest.raises(BatchError, match="needs its model family in API mode"):
         batch.plan(sources, tmp_path / "mixed-up", gpt_access="api", api_models={"checker": "vendor-opus"})
 
+
+def test_summary_plan_cli_only_offers_claude_access(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv(ANTHROPIC_KEY_ENV, CLAUDE_KEY)
     completed = complete_batch(tmp_path / "summaries")
-    summary = batch.plan_summary(completed.job_dir, "api-pages", claude_access="api",
-                                 api_models={"firm_page": "vendor-sonnet"})
+    args = ["summary", "plan", "--job-dir", str(completed.job_dir), "--summary", "api-pages"]
+    with pytest.raises(SystemExit) as rejected:
+        batch_cli([*args, "--gpt-access", "api"])
+    assert rejected.value.code == 2 and "unrecognized arguments: --gpt-access" in capsys.readouterr().err
+    assert batch_cli([*args, "--claude-access", "api", "--api-model", "firm_page=vendor-sonnet"]) == 0
+    summary = batch.summary_status(completed.job_dir, "api-pages").plan
+    assert json.loads(capsys.readouterr().out)["summary_plan_sha256"] == summary.sha256
     assert summary.model_access == ModelAccess(claude="api", api_models=(("firm_page", "vendor-sonnet"),))
-    assert batch.summary_status(completed.job_dir, "api-pages").plan == summary
     assert "model_access" not in jsonable(batch.plan_summary(completed.job_dir, "default-pages"))
+
+
+def test_gpt_api_requires_https_for_new_and_frozen_plans(tmp_path, monkeypatch):
+    sources = _sources(tmp_path)
+    monkeypatch.setenv(OPENAI_KEY_ENV, GPT_KEY)
+    plan = jsonable(batch.plan(sources, tmp_path / "job", gpt_access="api"))
+    insecure = "http://gateway.example.test/v1"
+    monkeypatch.setenv(OPENAI_BASE_URL_ENV, insecure)
+    with pytest.raises(BatchError, match="OPENAI_BASE_URL must be an HTTPS URL"):
+        batch.plan(sources, tmp_path / "insecure", gpt_access="api")
+    plan["model_access"]["gpt_base_url"] = insecure
+    with pytest.raises(BatchError, match="OPENAI_BASE_URL must be an HTTPS URL"):
+        BatchPlan.from_payload(plan).verify()
+
+
+def test_frozen_api_models_require_two_string_entries(tmp_path, monkeypatch):
+    monkeypatch.setenv(OPENAI_KEY_ENV, GPT_KEY)
+    plan = jsonable(batch.plan(_sources(tmp_path), tmp_path / "job", gpt_access="api"))
+    for entry in (None, "ab", ["analyze"], [["analyze"], "vendor-model"], ["analyze", 1]):
+        plan["model_access"]["api_models"] = [entry]
+        with pytest.raises(BatchError, match="Invalid frozen batch plan"):
+            BatchPlan.from_payload(plan)
+
+
+def test_claude_rejects_21_page_images_before_reservation_or_sdk_request(tmp_path):
+    client, reserved = FakeAnthropic([]), []
+    pdf = synthetic_pdf(tmp_path / "source.pdf", [MIXED[0]] * 21)
+    with pytest.raises(CallRejected, match="Claude page images exceed 20 pages"):
+        _call(tmp_path, AnthropicTransport(client=client), engine="claude", model="claude-opus-5-5",
+              stage="checker", inputs={"native_source_path": str(pdf)},
+              visual=VisualPdfRequest(pdf, tuple(range(1, 22)), True), reserve_attempt=_reserve(reserved))
+    assert reserved == [] and client.requests == []
 
 
 def test_anthropic_request_attaches_page_images_and_maps_effort(tmp_path, monkeypatch):
@@ -291,6 +333,26 @@ def test_keys_stay_out_of_plans_records_and_errors_and_a_missing_key_stops_befor
         batch.start(job, authorization, runner=lambda *args: pytest.fail("dispatched"), workers=1)
     stopped = batch.status(job)
     assert stopped.state.status == "queued" and stopped.attempts == () and stopped.calls_used == 0
+
+
+@pytest.mark.parametrize("status, body, failure", [
+    (307, None, ApiCallError),
+    (408, {"message": "Request timeout"}, ApiCallError),
+    (409, {"message": "Conflict"}, ApiCallError),
+    (400, {"code": "model_not_found", "type": "invalid_request_error"}, ApiStop),
+    (400, {"error": {"type": "model_not_found"}}, ApiStop),
+    (400, {"message": "model_not_found"}, ApiCallError),
+])
+def test_non_retryable_provider_errors_are_classified_and_recorded_once(tmp_path, status, body, failure):
+    error = openai.APIStatusError("Request rejected", response=_response(status, GATEWAY), body=body)
+    client, reserved, sleeps = FakeOpenAI([error]), [], []
+    transport = OpenAICompatibleTransport(base_url=GATEWAY, client=client)
+    with pytest.raises(failure, match=f"HTTP {status}"):
+        _call(tmp_path, transport, engine="codex", model="gpt-6.2-sol", stage="analyze",
+              reserve_attempt=_reserve(reserved), sleep=sleeps.append)
+    assert len(client.requests) == 1 and reserved == [1] and sleeps == []
+    [record] = _records(tmp_path / "records")
+    assert record["status"] == "runner_error" and record["transport"]["http_status"] == status
 
 
 def test_rate_limit_is_retried_once_after_its_delay_counted_and_usage_recorded(tmp_path, monkeypatch):
