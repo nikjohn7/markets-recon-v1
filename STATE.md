@@ -40,7 +40,7 @@ available.
 ## Next / Open
 
 The [production defaults and model transport](tasks/03-production-defaults.md)
-brief is complete; its private engine parity check is pending for the owner.
+brief is complete, and its private engine parity check passed (24 passed, 0 failed).
 Next are parallel processing units within one job and model
 access through either the subscription CLIs or a direct API, then the app
 worker and dashboard. Provider, deployment, and analyst workflow decisions

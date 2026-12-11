@@ -1,6 +1,6 @@
 # Task 03 - Production defaults and model transport
 
-Status: Complete. Implemented and independently reviewed. Synthetic acceptance passed; the private engine parity check is pending for the owner.
+Status: Complete. Implemented and independently reviewed. Synthetic acceptance and the private engine parity check passed.
 
 ## Implementation prompt
 
@@ -206,9 +206,8 @@ Add focused synthetic tests through the service and operator CLI.
 
 Tests use synthetic inputs and fake runners only. Make no live model calls.
 The private engine parity check described in
-[the product plan](../PRODUCT_PLAN.md#maintainer-verification) is recorded as
-pending for the owner. Record only its command name, date, and pass and fail
-counts here once it runs. Run the pre-commit scan from
+[the product plan](../PRODUCT_PLAN.md#maintainer-verification) ran against
+the merged change on 2026-12-11: 24 passed, 0 failed. Run the pre-commit scan from
 [AGENTS.md](../AGENTS.md) and resolve every genuine hit.
 
 ## Independent review prompt
