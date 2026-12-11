@@ -4,13 +4,14 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from math import ceil
 from pathlib import Path
 
 import pdfplumber
 
-from marketsrecon import ingest, provenance, run
+from marketsrecon import ingest, model_access, provenance, run
 from marketsrecon.engine_settings import resolve_engine_settings
 from marketsrecon.llm import ENGINE_CONFIGS
 from marketsrecon.recording import content_hash
@@ -31,10 +32,59 @@ RECONCILE_SOURCES_PER_ALLOWANCE = 4
 # Proposed extraction calls for each text or paired PDF chunk, which
 # covers the analysis, checker, arbiter, visual, evidence and repair calls.
 CALLS_PER_CHUNK = 20
+# Plan stage -> the stage its model calls record, for per-stage API model IDs.
+# The quote visual setting also covers the qualifier visual check.
+API_MODEL_STAGES = {
+    "analyze": "analyze", "checker": "checker", "arbiter": "arbiter", "quote_visual": "visual_verifier",
+    "evidence": "shared_evidence", RECONCILE_STAGE: "reconcile_nearleaf",
+}
 
 
 class BatchError(RuntimeError):
     """A batch input, persisted record, or execution requirement failed."""
+
+
+def choose_model_access(
+    claude: str = model_access.SUBSCRIPTION, gpt: str = model_access.SUBSCRIPTION,
+    api_models: Mapping[str, str] | None = None,
+) -> model_access.ModelAccess:
+    """The operator's model access choices for a new plan, read with the current environment."""
+    try:
+        return model_access.choose(claude=claude, gpt=gpt, api_models=api_models)
+    except model_access.ModelAccessError as exc:
+        raise BatchError(str(exc)) from None
+
+
+def check_model_access(
+    access: model_access.ModelAccess | None, stage_engines: Mapping[str, str], *, environment: bool = False,
+) -> None:
+    """Verify frozen model access against the plan's stages, and with ``environment`` its keys."""
+    if access is None:
+        return
+    try:
+        if access.is_default:
+            raise model_access.ModelAccessError("Default model access is not recorded in a plan")
+        access.verify(stage_engines)
+        if environment:
+            access.require_environment()
+    except model_access.ModelAccessError as exc:
+        raise BatchError(str(exc)) from None
+
+
+def freeze_model_access(
+    access: model_access.ModelAccess | None, stage_engines: Mapping[str, str],
+) -> model_access.ModelAccess | None:
+    if access is None:
+        return None
+    try:
+        return model_access.freeze(access, stage_engines)
+    except model_access.ModelAccessError as exc:
+        raise BatchError(str(exc)) from None
+
+
+def access_in_use(access: model_access.ModelAccess | None) -> dict:
+    """The effective model access of a frozen plan, defaults included."""
+    return (access or model_access.ModelAccess()).describe()
 
 
 def file_sha256(path: Path) -> str:
@@ -460,10 +510,16 @@ class BatchPlan:
     reconcile_call_allowance: int
     proposed_call_limit: int
     export_stem: str
+    # Recorded only when a family uses the API, so default plans keep their content and hash.
+    model_access: model_access.ModelAccess | None = field(default=None, metadata={"record_if_nonempty": True})
 
     @property
     def sha256(self) -> str:
         return content_hash(self)
+
+    @property
+    def stage_engines(self) -> dict[str, str]:
+        return {stage: getattr(self.settings, stage).engine for stage in API_MODEL_STAGES}
 
     @classmethod
     def from_payload(cls, payload: dict) -> BatchPlan:
@@ -485,6 +541,8 @@ class BatchPlan:
                 grouping=GroupBinding.from_payload(data["grouping"]) if data["grouping"] is not None else None,
                 outputs=tuple(data["outputs"]),
             )
+            if "model_access" in data:
+                data["model_access"] = model_access.ModelAccess.from_payload(data["model_access"])
             plan = cls(**data)
             if plan.sha256 != content_hash(payload):
                 raise ValueError("invalid plan fields")
@@ -504,16 +562,27 @@ class BatchPlan:
             raise BatchError("Frozen reconciliation call allowance does not match the plan")
         if self.implementation != engine_hashes():
             raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
+        check_model_access(self.model_access, self.stage_engines)
         self.manifest.verify()
         if self.grouping is not None:
             self.grouping.notes.verify()
+
+    def model_runner(self, runner):
+        """Fail unless API-mode keys are set; then the runner for this plan's model access.
+
+        An injected runner is used as given. Without one, a plan with default
+        access keeps the engine's CLI transport.
+        """
+        check_model_access(self.model_access, self.stage_engines, environment=True)
+        return runner if runner is not None else model_access.runner_for(self.model_access, API_MODEL_STAGES)
 
 
 def build_plan(
     job_id: str, manifest: FrozenManifest, *, settings: ExtractionSettings | None = None,
     grouping: GroupBinding | None = None, outputs: tuple[str, ...] = DEFAULT_OUTPUTS,
-    grouping_calls: int = 0,
+    grouping_calls: int = 0, access: model_access.ModelAccess | None = None,
 ) -> BatchPlan:
+    """Freeze a verified plan. ``access`` from ``choose_model_access`` needs its API keys set."""
     options = settings if settings is not None else default_extraction_settings()
     reconcile_calls = reconcile_call_allowance(manifest, options)
     plan = BatchPlan(
@@ -521,5 +590,8 @@ def build_plan(
         tuple(outputs), reconcile_calls, proposed_call_limit(manifest, grouping_calls, reconcile_calls, options.text_layout),
         "output-client",
     )
+    frozen_access = freeze_model_access(access, plan.stage_engines)
+    if frozen_access is not None:
+        plan = replace(plan, model_access=frozen_access)
     plan.verify()
     return plan

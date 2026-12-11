@@ -7,13 +7,15 @@ every sealed batch checkpoint keeps verifying.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from marketsrecon.batch_plan import BatchError, ModelSettings, engine_hashes
+from marketsrecon.batch_plan import BatchError, ModelSettings, choose_model_access, engine_hashes
 from marketsrecon.batch_store import AttemptRecord, JobBusy, JobStore
 from marketsrecon.batch_workers import DEFAULT_WORKERS, latest_workers, validate_workers
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import SUBSCRIPTION
 from marketsrecon.summary_digests import DigestCheckpoint, run_digest_stage, verify_digests
 from marketsrecon.summary_dispatch import (
     SummaryAuthorization,
@@ -106,16 +108,20 @@ def plan_summary(
     job_dir: str | Path, summary_id: str, *, stages: tuple[str, ...] = SUMMARY_STAGES,
     title: str | None = None, format_markdown: bool | None = None,
     digest: ModelSettings | None = None, firm_page: ModelSettings | None = None,
+    claude_access: str = SUBSCRIPTION, gpt_access: str = SUBSCRIPTION, api_models: Mapping[str, str] | None = None,
 ) -> SummaryPlan:
     """Freeze an offline summary plan for a completed batch; makes no model calls.
 
     Omitted Markdown formatting is on exactly when the binder stage is selected.
+    Model access works as for the batch plan and is chosen for this summary
+    plan alone; API mode needs its key in the environment now.
 
     Re-planning the same summary ID with identical content returns the
     existing plan; different content fails.
     """
     store = SummaryStore(job_dir, summary_id)
     stages = validate_stages(stages)
+    access = choose_model_access(claude_access, gpt_access, api_models)
     batch_store = store.batch_store()
     batch_store.read_state()
     try:
@@ -126,7 +132,7 @@ def plan_summary(
                 {unit_id: checkpoint.receipt.sha256 for unit_id, checkpoint in batch.units.items()},
                 batch.results, reconcile_receipt_sha256=batch.reconcile_receipt.sha256,
                 results_sha256=batch.results_sha256, stages=stages, title=title,
-                format_markdown=format_markdown, digest=digest, firm_page=firm_page,
+                format_markdown=format_markdown, digest=digest, firm_page=firm_page, access=access,
             )
             with store.writer() as writer:
                 return writer.create(frozen)
@@ -275,6 +281,9 @@ def _process(
         if not restarting and state.status != "queued":
             raise BatchError("Summary run already started. Use resume to continue it.")
         plan.verify()
+        if not state.outputs_ready:
+            # API-mode keys must be set before dispatch, so a missing key makes no call and starts no attempt.
+            runner = plan.model_runner(runner)
         batch = verify_batch_binding(store.job_root, plan)
         dispatch = SummaryDispatch.for_summary(writer, plan, authorization)
         verified = _verify_stages(writer, plan, batch, active=False)

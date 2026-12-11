@@ -1,0 +1,101 @@
+"""Input verification and request size limits shared by the CLI and API transports."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from pathlib import Path
+from typing import Mapping
+
+from marketsrecon import page_render
+from marketsrecon.page_render import IMAGE_MAX_PAGES
+from marketsrecon.recording import RecordingError
+
+# Prompt bytes are an upper bound for prompt tokens.
+TEXT_OUTPUT_TOKENS = 128_000
+READ_OUTPUT_TOKENS = 32_000
+CLAUDE_COMPACTION = 975_000
+STDIN_BYTES = 840_000
+HEADROOM_TOKENS = 40_000
+TOKENS_PER_PAGE = 5_000
+CODEX_OUTPUT_RESERVE = 128_000
+CODEX_CONTEXT = 475_000
+IMAGE_MAX_BYTES = 30_000_000
+
+
+class CallRejected(RuntimeError):
+    """The transport refused one request. The call fails without a retry."""
+
+
+class TransportStop(RecordingError):
+    """Stop the whole processing unit for a request the transport must never send.
+
+    It derives from ``RecordingError`` so stage handlers that degrade one
+    chunk or check re-raise it instead.
+    """
+
+
+def stdin_bytes(prompt: str) -> int:
+    if "\x00" in prompt:
+        raise TransportStop("the prompt contains a NUL character")
+    return len(prompt.encode("utf-8"))
+
+
+def claude_size(prompt_bytes: int, pages: int, *, document_bytes: int | None = None) -> dict[str, int]:
+    """Check the prompt byte limit and the single-read context bound.
+
+    Both transports apply the CLI stdin limit to the prompt alone. Document
+    bytes count toward the context bound as an upper bound for tokens.
+    Page and document reads reserve the read output limit.
+    """
+    is_read = bool(pages) or document_bytes is not None
+    per_turn = READ_OUTPUT_TOKENS if is_read else TEXT_OUTPUT_TOKENS
+    single_read = prompt_bytes + (document_bytes or 0) + HEADROOM_TOKENS + per_turn + pages * TOKENS_PER_PAGE
+    if prompt_bytes > STDIN_BYTES:
+        raise CallRejected("Claude prompt exceeds the stdin byte limit")
+    if single_read >= CLAUDE_COMPACTION:
+        raise CallRejected("Claude request exceeds the single-read context screen")
+    size = {"stdin_bytes": prompt_bytes, "estimated_context_upper": single_read}
+    if document_bytes is not None:
+        size["document_bytes"] = document_bytes
+    return size
+
+
+def codex_size(prompt_bytes: int, pages: int, image_bytes: int) -> dict[str, int]:
+    context = prompt_bytes + HEADROOM_TOKENS + CODEX_OUTPUT_RESERVE + pages * TOKENS_PER_PAGE
+    if (pages > IMAGE_MAX_PAGES or image_bytes > IMAGE_MAX_BYTES or prompt_bytes > STDIN_BYTES
+            or context > CODEX_CONTEXT):
+        raise CallRejected("Codex prompt or page images exceed the request size limit")
+    return {"stdin_bytes": prompt_bytes, "image_bytes": image_bytes, "estimated_context_upper": context}
+
+
+def _copy_recorded(original: Path, copy: Path, expected: Mapping[str, str], label: str) -> tuple[str, str]:
+    """Copy a recorded input privately and return the recorded and copied hashes."""
+    original = Path(original)
+    recorded = expected.get(str(original.resolve()))
+    if recorded is None:
+        raise TransportStop(f"the {label} must be a recorded input file")
+    try:
+        with original.open("rb") as source, os.fdopen(
+            os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb",
+        ) as target:
+            shutil.copyfileobj(source, target)
+    except FileNotFoundError:
+        raise TransportStop(f"the {label} is missing") from None
+    return recorded, page_render.file_sha256(copy)
+
+
+def recorded_pdf(original: Path, files: Path, expected: Mapping[str, str]) -> Path:
+    """A private copy of the PDF, which must match the hash the call recorded for it."""
+    copy = files / "source.pdf"
+    recorded, digest = _copy_recorded(original, copy, expected, "PDF to attach")
+    if digest != recorded:
+        raise TransportStop("the PDF changed after the call recorded its hash")
+    return copy
+
+
+def private_copy(original: Path, copy: Path, expected: Mapping[str, str]) -> str:
+    recorded, digest = _copy_recorded(original, copy, expected, "document to read")
+    if digest != recorded:
+        raise TransportStop("the document changed after its hash was recorded")
+    return digest

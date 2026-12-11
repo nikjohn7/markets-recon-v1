@@ -32,6 +32,7 @@ from marketsrecon.recording import (
 
 
 Runner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
+_UNSET: Any = object()
 
 
 # The Codex CLI exposes several models; a task selects one exactly as it selects
@@ -365,11 +366,12 @@ def call_parsed(
         try:
             if context.reserve_attempt is not None:
                 complete_reservation = context.reserve_attempt(context, record)
-            transport_error = None
+            transport_error = provider_output = None
             try:
                 if request is not None:
                     result = runner.run_request(request)
                     completed, transport_error = result.completed, result.error
+                    provider_output = getattr(result, "output", None)
                     _record_transport(record, result.transport)
                 elif callable(getattr(type(runner), "run_recorded", None)):
                     # Control harnesses can opt in to the declared attempt inputs.
@@ -405,15 +407,22 @@ def call_parsed(
             record["raw_stdout"] = completed.stdout or ""
             record["raw_stderr"] = completed.stderr or ""
             record["exit_code"] = completed.returncode
-            try:
-                raw_response, usage, provider_cost, provider_error = _provider_output(
-                    engine, completed.stdout or "", require_claude_result=request is not None,
-                )
-            except (ValueError, TypeError, AttributeError):
-                # Malformed event output still becomes a parse failure and is repairable.
-                raw_response, usage, provider_cost, provider_error = completed.stdout or "", None, None, None
+            raw_usage = _UNSET
+            if provider_output is not None:
+                # The transport unwrapped a provider API reply; stdout holds its raw body.
+                raw_response, usage, provider_cost, provider_error = (
+                    provider_output.text, provider_output.usage, provider_output.cost, provider_output.error)
+                raw_usage = provider_output.raw_usage
+            else:
+                try:
+                    raw_response, usage, provider_cost, provider_error = _provider_output(
+                        engine, completed.stdout or "", require_claude_result=request is not None,
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    # Malformed event output still becomes a parse failure and is repairable.
+                    raw_response, usage, provider_cost, provider_error = completed.stdout or "", None, None, None
             record["response_text"] = raw_response
-            _record_usage(record, engine, usage)
+            _record_usage(record, engine, usage, raw_usage)
             record["provider_reported_cost_usd"] = provider_cost
             if completed.returncode != 0 or provider_error or transport_error:
                 if rate_limited(cli_transport.rate_limit_delay(completed.stdout, completed.stderr)):
@@ -496,8 +505,8 @@ def _record_transport(record: dict[str, Any], transport: dict[str, Any]) -> None
         visual["attached_pages"] = list(transport.get("attached_pages", []))
 
 
-def _record_usage(record: dict[str, Any], engine: str, usage: Any) -> None:
-    record["raw_provider_usage"] = _safe_provider_usage(usage)
+def _record_usage(record: dict[str, Any], engine: str, usage: Any, raw: Any = _UNSET) -> None:
+    record["raw_provider_usage"] = _safe_provider_usage(usage if raw is _UNSET else raw)
     if engine == "codex" and isinstance(usage, dict) and usage and not any(usage.values()):
         # Codex reports zeros when it did not measure the turn.
         record["usage"] = None

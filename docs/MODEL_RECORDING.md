@@ -32,7 +32,7 @@ share a call ID and have increasing attempt numbers. Each file contains:
 | `started_at`, `ended_at`, `duration_seconds`, `attempt`, `status` | UTC timestamps, monotonic duration and attempt outcome. |
 | `raw_stdout`, `raw_stderr`, `exit_code`, `exception` | Original transport streams and process outcome, including partial streams on exceptions. |
 | `response_text`, `raw_response_json`, `parser`, `parsed_payload`, `parse_error`, `recording_error` | Unwrapped response, original domain JSON where available, parser identity and its JSON-normalized result or error. Recording errors are reported separately from parse errors. Unknown response fields remain in `raw_response_json` and the raw streams. |
-| `usage`, `usage_reason`, `raw_provider_usage`, `provider_reported_cost_usd` | Available CLI-reported tokens, complete usage metadata and separately reported monetary cost. Missing usage is null with a reason. An explicitly reported zero is retained. |
+| `usage`, `usage_reason`, `raw_provider_usage`, `provider_reported_cost_usd` | Available provider-reported tokens, complete usage metadata and separately reported monetary cost. Missing usage is null with a reason. An explicitly reported zero is retained. |
 | `estimated_api_equivalent_cost`, `actual_expenditure` | Null: neither estimate tables nor actual billing reconciliation are implemented here. CLI-reported cost does not establish subscription/API expenditure. |
 
 Statuses are `success`, `parse_error`, `parser_error`, `recording_error`, `engine_error`,
@@ -41,6 +41,17 @@ Claude JSON result envelopes and Codex JSONL events are unwrapped for the
 stage parser while their original stdout remains unchanged in the record.
 Non-finite provider token counts and costs are unknown; non-finite numbers in
 structured usage metadata become null. The original stdout preserves them.
+
+`transport` records how each attempt was delivered: its `mode`
+(`subscription` or `api`), `provider` (`claude-cli`, `codex-cli`,
+`anthropic` or `openai_compatible`), route and attached pages. In API mode,
+`raw_stdout` holds the provider's JSON reply, or the error body of a failed
+request, and `transport` also records the base URL, provider model ID,
+request settings and request ID when available. Only HTTP error replies,
+refused redirects and stream error events include `http_status`. If a stream fails after
+HTTP 200, the record keeps 200 and the `stream_error_type`. API keys are
+never recorded, and error text is scrubbed of them. The field
+`provider_reported_cost_usd` is null unless the provider reports a cost.
 
 `index.json` contains `schema_version`, `run_id`, `record_count` and ordered
 `attempts`. Each entry identifies its file, call/attempt, stage, source/chunk,

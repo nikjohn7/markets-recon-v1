@@ -157,9 +157,11 @@ for source failures in the published results.
 ## Default configuration
 
 A new batch plan freezes the production profile below, and the plan output
-shows every effective value. The operator `plan` command has no override
-flags. Overrides are available only through the Python batch service, by
-passing `ExtractionSettings` to `batch.plan`, and are frozen as given.
+shows every effective value. The operator `plan` command chooses
+[model access](#model-access). Its only model override is
+`--api-model STAGE=MODEL_ID`, which sets the provider model ID for a stage
+using API access. To override other model or stage settings, pass
+`ExtractionSettings` to the Python service's `batch.plan`.
 
 | Stage | Engine | Model | Effort | Notes |
 | --- | --- | --- | --- | --- |
@@ -213,6 +215,78 @@ The default model transport runs one CLI process per call:
 Plans frozen by an earlier engine version fail on every command with an
 explicit message. Freeze a new plan in a new job directory.
 
+## Model access
+
+Each plan freezes how each model family is reached. Claude steps (checker,
+arbiter, visual checks, summary digests and firm pages) and GPT steps
+(analysis, shared-evidence gate, near-leaf reconciliation) each use one of
+two modes:
+
+- `subscription`, the default, runs the signed-in Claude and Codex CLIs
+  through the transport described in
+  [Default configuration](#default-configuration).
+- `api` calls the provider directly with an API key from the environment.
+  Claude steps use the Anthropic Messages API with `ANTHROPIC_API_KEY`.
+  GPT steps use an OpenAI-compatible chat API with `OPENAI_API_KEY`, which
+  covers OpenAI, OpenRouter and other compatible providers.
+
+Choose the modes when freezing the plan. They can be mixed, for example
+Claude by subscription and GPT by API:
+
+```sh
+export OPENAI_API_KEY=...            # read from the environment, never stored
+export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API when unset
+.venv/bin/python -m marketsrecon.batch_cli plan --sources "$JOB_DIR/intake/sources.csv" --job-dir "$JOB_DIR/batch" \
+  --claude-access subscription --gpt-access api \
+  --api-model analyze=openai/gpt-6.2-sol --api-model evidence=openai/gpt-6.1-terra --api-model reconcile=openai/gpt-6.2-sol
+```
+
+- **Keys.** Set `ANTHROPIC_API_KEY` for `--claude-access api` and
+  `OPENAI_API_KEY` for `--gpt-access api` in the environment of `plan`,
+  `start` and `resume`. Keys are never written to the plan, call records,
+  status or error messages. A plan, start or resume in API mode with a
+  missing key fails before any model call.
+- **Base URL.** GPT API mode requires HTTPS for every endpoint, including
+  local gateways. The plan freezes `OPENAI_BASE_URL` or, when unset,
+  `https://api.openai.com/v1`. If `OPENAI_BASE_URL` is later set to a
+  different URL, start and resume fail. Freeze a new plan to change it.
+  Both API clients refuse redirects. Use the provider's final endpoint.
+- **Model IDs.** API mode sends each stage's planned model ID unless
+  `--api-model STAGE=MODEL_ID` names the provider's ID for that stage, for
+  example for OpenRouter's vendor-prefixed names. Repeat it per stage. Batch
+  stages are `analyze`, `checker`, `arbiter`, `quote_visual` (which also
+  covers the qualifier visual check), `evidence` and `reconcile`; summary
+  stages are `digest` and `firm_page`. A stage's family must be in API mode.
+- **Effort.** Each stage's effort maps to the provider's setting:
+  `output_config.effort` with adaptive thinking for Claude, and
+  `reasoning_effort` for GPT.
+- **Pages and documents.** A step that reads PDF pages attaches the requested
+  pages as labelled page images, rendered as in subscription mode, at most 5
+  per GPT call and 20 per Claude call. A summary digest attaches its source
+  document. Requests carry the content itself: the local path of every input
+  file the prompt names is replaced before sending.
+- **Retries and limits.** A rate limit (HTTP 429) or transient server error
+  (HTTP 5xx) waits for the provider's reported delay and is retried by the
+  same rule as in subscription mode. Every attempt counts toward the
+  approved call limit. A rejected key, missing permission or credit, or
+  unknown model stops the unit, so resume can continue after the setting is
+  fixed. Authorization, call limits, workers and resume work as in
+  subscription mode.
+- **Records.** Each attempt records its mode, provider, base URL, provider
+  model ID and the provider-reported token usage. Cost is recorded only when
+  the provider reports it, as OpenRouter does; otherwise it is unknown.
+
+`status` shows the modes in use as `model_access`. Switching modes, the base
+URL or a model ID needs a new plan. A plan that keeps both defaults records no
+model access settings, so it is identical to a plan frozen before model
+access existed. Resolving companion group notes (`group resolve`) still uses
+the subscription CLIs; in an API-only setup, use a `group` column in the
+source CSV instead.
+
+Non-default models or providers can change extraction quality. Before relying
+on a new mode, provider or model ID, run it on a batch with known results and
+compare the outcome.
+
 ## Summarize a completed batch
 
 A summary run produces per-source digests from a batch's authoritative
@@ -239,6 +313,9 @@ stage. Add `--title TEXT` to set the binder title. The binder formats nested
 bullets, subheadings, and inline code spans by default; add
 `--no-format-markdown` to keep the Markdown as plain text. `--title` and
 `--format-markdown` are refused when the binder stage is not selected.
+The `summary plan` command chooses [model access](#model-access) independently
+of the batch plan. Both `digest` and `firm_page` use Claude. Choose the mode
+with `--claude-access` and, in API mode, set provider IDs with `--api-model`.
 
 The plan runs offline and prints the summary plan hash, batch job ID, summary
 ID, and the frozen plan. The plan freezes the batch plan hash, the verified
@@ -391,7 +468,8 @@ Review flagged results and regenerate summaries after a material review change.
 Extraction, model-assisted reconciliation, and summary generation need a
 configured and authorized model runner. The default transport calls the
 signed-in Claude and Codex CLIs as described in
-[Default configuration](#default-configuration). PDF OCR and saved HTML rendering also need their
+[Default configuration](#default-configuration); batch and summary plans can
+use the provider APIs instead, as described in [Model access](#model-access). PDF OCR and saved HTML rendering also need their
 respective system tools. Use the offline commands above to work from saved
 machine results and firm pages.
 
@@ -402,6 +480,8 @@ machine results and firm pages.
 ## Development
 
 See [current state](STATE.md), [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md),
-[Task 02, Batch summaries and binder](tasks/02-batch-summaries.md), and
-[Task 03, Production defaults and model transport](tasks/03-production-defaults.md).
+[Task 02, Batch summaries and binder](tasks/02-batch-summaries.md),
+[Task 03, Production defaults and model transport](tasks/03-production-defaults.md),
+[Task 04, Parallel processing units](tasks/04-parallel-units.md), and
+[Task 05, Model access](tasks/05-model-access.md).
 [AGENTS.md](AGENTS.md) is the shared guide for implementation and review.

@@ -16,7 +16,7 @@ from pathlib import Path
 import pypdfium2
 import pytest
 
-from marketsrecon import cli_transport, llm, page_render, summarize
+from marketsrecon import cli_transport, llm, page_render, summarize, transport_inputs
 from marketsrecon.cli_transport import CliTransport
 from marketsrecon.recording import RecordingContext, RecordingError, VisualPdfRequest
 from tests.unit.test_page_render import MIXED, synthetic_pdf
@@ -841,10 +841,11 @@ def test_codex_receives_the_validated_codex_home(tmp_path, home):
 
 
 def test_a_document_read_near_the_threshold_uses_the_read_reserve():
-    limit = cli_transport.CLAUDE_COMPACTION - cli_transport.HEADROOM_TOKENS - cli_transport.READ_OUTPUT_TOKENS
-    cli_transport.CliTransport._claude_size(1_000, 0, document_bytes=limit - 1_001)
+    limit = (transport_inputs.CLAUDE_COMPACTION - transport_inputs.HEADROOM_TOKENS
+             - transport_inputs.READ_OUTPUT_TOKENS)
+    transport_inputs.claude_size(1_000, 0, document_bytes=limit - 1_001)
     with pytest.raises(cli_transport.CallRejected, match="context screen"):
-        cli_transport.CliTransport._claude_size(1_000, 0, document_bytes=limit - 1_000)
+        transport_inputs.claude_size(1_000, 0, document_bytes=limit - 1_000)
 
 
 def test_a_multi_megabyte_document_read_fails_the_context_screen_before_reservation(tmp_path, home):

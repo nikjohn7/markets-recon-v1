@@ -11,12 +11,15 @@ from __future__ import annotations
 import inspect
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Self
 
 from marketsrecon import llm, summarize
 from marketsrecon import results as rc
-from marketsrecon.batch_plan import BatchError, BatchPlan, ModelSettings, engine_hashes
+from marketsrecon.batch_plan import (
+    BatchError, BatchPlan, ModelSettings, check_model_access, engine_hashes, freeze_model_access,
+)
+from marketsrecon.model_access import ModelAccess, runner_for
 from marketsrecon.engine_settings import resolve_engine_settings, resolve_model
 from marketsrecon.ingest import slugify
 from marketsrecon.recording import content_hash
@@ -29,6 +32,10 @@ _PLAN_FIELDS = frozenset({
     "schema_version", "summary_id", "job_id", "batch", "stages", "settings", "sources", "firms",
     "implementation", "proposed_call_limit",
 })
+# Recorded only when a model family uses the API.
+_OPTIONAL_FIELDS = frozenset({"model_access"})
+# Summary stage -> the stage its model calls record, for per-stage API model IDs.
+API_MODEL_STAGES = {"digest": "digest", "firm_page": "firm_page"}
 
 
 def _hex(value: object, digits: int) -> bool:
@@ -170,16 +177,29 @@ class SummaryPlan:
     firms: tuple[ExpectedFirm, ...]
     implementation: tuple[tuple[str, str], ...]
     proposed_call_limit: int
+    model_access: ModelAccess | None = field(default=None, metadata={"record_if_nonempty": True})
 
     @property
     def sha256(self) -> str:
         return content_hash(self)
 
+    @property
+    def stage_engines(self) -> dict[str, str]:
+        engines = {"digest": self.settings.digest.engine}
+        if self.settings.firm_page is not None:
+            engines["firm_page"] = self.settings.firm_page.engine
+        return engines
+
+    def model_runner(self, runner):
+        """Fail unless API-mode keys are set; then the runner for this plan's model access."""
+        check_model_access(self.model_access, self.stage_engines, environment=True)
+        return runner if runner is not None else runner_for(self.model_access, API_MODEL_STAGES)
+
     @classmethod
     def from_payload(cls, payload: dict) -> Self:
         """Rebuild a sealed plan and reject unknown fields or a changed hash."""
         try:
-            if not isinstance(payload, dict) or set(payload) != _PLAN_FIELDS:
+            if not isinstance(payload, dict) or set(payload) - _OPTIONAL_FIELDS != _PLAN_FIELDS:
                 raise ValueError("invalid summary plan fields")
             plan = cls(
                 schema_version=payload["schema_version"],
@@ -192,6 +212,7 @@ class SummaryPlan:
                 firms=tuple(ExpectedFirm(**row) for row in payload["firms"]),
                 implementation=tuple(tuple(entry) for entry in payload["implementation"]),
                 proposed_call_limit=payload["proposed_call_limit"],
+                model_access=ModelAccess.from_payload(payload["model_access"]) if "model_access" in payload else None,
             )
             if plan.sha256 != content_hash(payload):
                 raise ValueError("invalid summary plan values")
@@ -246,6 +267,7 @@ class SummaryPlan:
         if not isinstance(self.settings, SummarySettings):
             raise BatchError("Frozen summary settings cannot be honored")
         self.settings.verify(self.stages)
+        check_model_access(self.model_access, self.stage_engines)
         if self.implementation != engine_hashes():
             raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
 
@@ -320,13 +342,15 @@ def build_summary_plan(
     reconcile_receipt_sha256: str, results_sha256: str, stages: Iterable[str] = SUMMARY_STAGES,
     title: str | None = None, format_markdown: bool | None = None,
     digest: ModelSettings | None = None, firm_page: ModelSettings | None = None,
+    access: ModelAccess | None = None,
 ) -> SummaryPlan:
     """Freeze a verified summary plan from a completed batch's verified records.
 
     Omitted digest and firm-page settings resolve from the engine's defaults
     at this call. Supplied settings must already be fully resolved. Omitted
     Markdown formatting is on exactly when the binder stage is selected; the
-    plan freezes the resolved value.
+    plan freezes the resolved value. ``access`` chooses subscription or API
+    access per model family and needs its API keys set.
     """
     summary_id = validate_summary_id(summary_id)
     selected = validate_stages(stages)
@@ -346,5 +370,8 @@ def build_summary_plan(
         BatchBinding(batch_plan.sha256, reconcile_receipt_sha256, results_sha256, data.content_sha256),
         selected, settings, sources, firms, engine_hashes(), proposed_call_limit(len(sources), len(firms)),
     )
+    frozen_access = freeze_model_access(access, plan.stage_engines)
+    if frozen_access is not None:
+        plan = replace(plan, model_access=frozen_access)
     plan.verify()
     return plan

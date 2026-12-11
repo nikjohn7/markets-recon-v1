@@ -38,7 +38,20 @@ from typing import Any, Callable, Mapping
 
 from marketsrecon import llm_watchdog, page_render
 from marketsrecon.page_render import IMAGE_MAX_PAGES
-from marketsrecon.recording import RecordingError, VisualPdfRequest
+from marketsrecon.recording import VisualPdfRequest
+from marketsrecon.transport_inputs import (
+    CLAUDE_COMPACTION,
+    CODEX_OUTPUT_RESERVE,
+    READ_OUTPUT_TOKENS,
+    TEXT_OUTPUT_TOKENS,
+    CallRejected,
+    TransportStop,
+    claude_size,
+    codex_size,
+    private_copy,
+    recorded_pdf,
+    stdin_bytes,
+)
 
 CODEX_HOME_ENV = "CODEX_HOME"
 ENV_ALLOWLIST = ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
@@ -51,11 +64,8 @@ CLAUDE_ENV = {
     "CLAUDE_CODE_DISABLE_ULTRATHINK": "1",
 }
 OUTPUT_TOKEN_ENV = "CLAUDE_CODE_MAX_OUTPUT_TOKENS"
-TEXT_OUTPUT_TOKENS = 128_000
-READ_OUTPUT_TOKENS = 32_000
 TEXT_TURNS = 1
 READ_TURNS = 12
-CLAUDE_COMPACTION = 975_000
 
 CODEX_DISABLED = (
     "apps", "apps_mcp_path_override", "browser_annotation_api", "browser_use", "browser_use_external",
@@ -91,12 +101,6 @@ CODEX_STDERR_PROBLEMS = re.compile(
 
 # Request-size limits. Prompt bytes are an upper bound for prompt tokens.
 LEDGER_BYTES = 96_000
-STDIN_BYTES = 840_000
-HEADROOM_TOKENS = 40_000
-TOKENS_PER_PAGE = 5_000
-CODEX_OUTPUT_RESERVE = 128_000
-CODEX_CONTEXT = 475_000
-IMAGE_MAX_BYTES = 30_000_000
 API_REQUEST_BYTES = 128_000_000
 CHECKER_CANDIDATES = 384
 REPAIR_RESPONSE_BYTES = 300_000
@@ -113,18 +117,6 @@ CALL_DIR_PLACEHOLDER = "$CALL_DIR"
 _SAFE_READ_PATH = re.compile(r"/[A-Za-z0-9._/-]+")
 _TRUNCATED = {"max_tokens", "model_context_window_exceeded", "length"}
 _COMPLETE = {"end_turn", "stop_sequence"}
-
-
-class CallRejected(RuntimeError):
-    """The transport refused one request; the call fails without a retry."""
-
-
-class TransportStop(RecordingError):
-    """A request the transport must never send; stops the whole processing unit.
-
-    It derives from ``RecordingError`` so stage handlers that degrade one
-    chunk or check re-raise it instead.
-    """
 
 
 class ProviderCheckError(RuntimeError):
@@ -156,10 +148,27 @@ class TransportRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderOutput:
+    """A reply the transport already unwrapped: answer text, usage, cost and provider error.
+
+    ``usage`` holds token counts under the recorded names; ``raw_usage`` is
+    the provider's own usage object. Unknown values are ``None``.
+    """
+
+    text: str
+    usage: dict[str, Any] | None
+    raw_usage: Any = None
+    cost: float | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class TransportResult:
     completed: subprocess.CompletedProcess[str]
     transport: dict[str, Any]
     error: str | None = None
+    # Set by transports whose stdout is not a CLI stream (the direct API transport).
+    output: ProviderOutput | None = None
 
 
 def _is_429(value: Any) -> bool:
@@ -227,7 +236,8 @@ def _document_bytes(path: Path) -> int:
         raise TransportStop(f"the document to read is unavailable: {type(exc).__name__}") from None
 
 
-def _route(request: TransportRequest) -> str:
+def request_route(request: TransportRequest) -> str:
+    """The delivery route a request needs: text, a page route, or a whole-document read."""
     if request.document_read is not None:
         return "document_read"
     visual = request.visual_pdf
@@ -260,12 +270,37 @@ def rewrite_path(prompt: str, original: Path, replacement: str) -> str:
     return pattern.sub(lambda match: forms[match.group(0)], prompt)
 
 
-def codex_image_prompt(prompt: str, pdf: Path, pages: tuple[int, ...]) -> str:
+def page_image_notice(pages: tuple[int, ...]) -> str:
+    """The notice that starts a prompt with attached page images and maps them to physical pages."""
     ordered = ", ".join(str(page) for page in pages)
     return ("The only PDF material available is the attached page images, in order. "
             f"Physical PDF page numbers are {ordered}. Each image is labelled at the top. "
-            "Use these physical page numbers as locators. Read the attachments directly.\n\n"
-            + rewrite_path(prompt, pdf, CODEX_PDF_REFERENCE))
+            "Use these physical page numbers as locators. Read the attachments directly.\n\n")
+
+
+def codex_image_prompt(prompt: str, pdf: Path, pages: tuple[int, ...]) -> str:
+    return page_image_notice(pages) + rewrite_path(prompt, pdf, CODEX_PDF_REFERENCE)
+
+
+def screen_request(request: TransportRequest, route: str) -> None:
+    """Request screens that do not depend on how the request is delivered.
+
+    A checker request with too many or reordered candidates and an oversized
+    repair payload must never be sent and stop the processing unit; an
+    oversized source ledger fails the call.
+    """
+    if request.stage == "checker" and isinstance(request.inputs.get("candidates"), list):
+        candidates = request.inputs["candidates"]
+        if (len(candidates) > CHECKER_CANDIDATES
+                or [row.get("index") if isinstance(row, dict) else None for row in candidates]
+                != list(range(len(candidates)))):
+            raise TransportStop(f"checker request exceeds {CHECKER_CANDIDATES} candidates or is out of order")
+    if request.repair is not None:
+        previous, error = request.repair
+        if _json_bytes(previous) > REPAIR_RESPONSE_BYTES or _json_bytes(error) > REPAIR_ERROR_BYTES:
+            raise TransportStop("repair request exceeds its payload limit")
+    if route != "document_read" and request.memory is not None and len(request.memory.encode("utf-8")) > LEDGER_BYTES:
+        raise CallRejected("source ledger exceeds the byte limit")
 
 
 def claude_command(binary: str, request: TransportRequest, read_path: str | None) -> list[str]:
@@ -400,12 +435,6 @@ def _argv_bytes(argv: list[str], env: Mapping[str, str]) -> int:
             + sum(len(os.fsencode(f"{key}={value}")) + 1 for key, value in env.items()))
 
 
-def _stdin_bytes(prompt: str) -> int:
-    if "\x00" in prompt:
-        raise TransportStop("the prompt contains a NUL character")
-    return len(prompt.encode("utf-8"))
-
-
 class CliTransport:
     """Run one request through the engine CLI; inject ``launch`` to fake the process."""
 
@@ -456,7 +485,7 @@ class CliTransport:
 
     def check_request(self, request: TransportRequest) -> None:
         """Checks that need no files or process; run before a call is reserved."""
-        engine, route = request.engine, _route(request)
+        engine, route = request.engine, request_route(request)
         if engine not in ("claude", "codex"):
             raise TransportStop(f"no CLI transport for engine {engine!r}")
         if not request.model:
@@ -465,61 +494,21 @@ class CliTransport:
             raise TransportStop("whole-document reads use the Claude transport")
         if engine == "codex":
             self._check_codex_home()
-        if request.stage == "checker" and isinstance(request.inputs.get("candidates"), list):
-            candidates = request.inputs["candidates"]
-            if (len(candidates) > CHECKER_CANDIDATES
-                    or [row.get("index") if isinstance(row, dict) else None for row in candidates]
-                    != list(range(len(candidates)))):
-                raise TransportStop(f"checker request exceeds {CHECKER_CANDIDATES} candidates or is out of order")
-        if request.repair is not None:
-            previous, error = request.repair
-            if _json_bytes(previous) > REPAIR_RESPONSE_BYTES or _json_bytes(error) > REPAIR_ERROR_BYTES:
-                raise TransportStop("repair request exceeds its payload limit")
-        if route != "document_read" and request.memory is not None and len(request.memory.encode("utf-8")) > LEDGER_BYTES:
-            raise CallRejected("source ledger exceeds the byte limit")
-        prompt_bytes = _stdin_bytes(request.prompt)
+        screen_request(request, route)
+        prompt_bytes = stdin_bytes(request.prompt)
         pages = len(attached_pages(request.visual_pdf)) if route in ("scoped_pdf", "page_images") else 0
         if route == "page_images" and pages > IMAGE_MAX_PAGES:
             raise CallRejected(f"Codex page images exceed {IMAGE_MAX_PAGES} pages")
         if engine == "claude" and route == "document_read":
-            self._claude_size(prompt_bytes, 0, document_bytes=_document_bytes(request.document_read))
+            claude_size(prompt_bytes, 0, document_bytes=_document_bytes(request.document_read))
         elif engine == "claude":
-            self._claude_size(prompt_bytes, pages)
+            claude_size(prompt_bytes, pages)
         else:
-            self._codex_size(prompt_bytes, pages, 0)
+            codex_size(prompt_bytes, pages, 0)
         binary = self.binaries[engine]
         argv = (claude_command(binary, request, "/" + "x" * 64 if route != "text" else None)
                 if engine == "claude" else codex_command(binary, request, tuple("x" * 25 for _ in range(pages))))
         self._check_argv(argv, self._environment(engine, route))
-
-    @staticmethod
-    def _claude_size(prompt_bytes: int, pages: int, *, document_bytes: int | None = None) -> dict[str, int]:
-        """Screen one Claude request: the stdin limit, then a single-read context bound.
-
-        A whole-document read counts the document's file bytes toward the
-        context bound as an upper bound for its tokens; the stdin limit covers
-        the prompt bytes sent on stdin only. Page and document reads run with the
-        read output limit, so they reserve that limit rather than the text one.
-        """
-        is_read = bool(pages) or document_bytes is not None
-        per_turn = READ_OUTPUT_TOKENS if is_read else TEXT_OUTPUT_TOKENS
-        single_read = prompt_bytes + (document_bytes or 0) + HEADROOM_TOKENS + per_turn + pages * TOKENS_PER_PAGE
-        if prompt_bytes > STDIN_BYTES:
-            raise CallRejected("Claude prompt exceeds the stdin byte limit")
-        if single_read >= CLAUDE_COMPACTION:
-            raise CallRejected("Claude request exceeds the single-read context screen")
-        size = {"stdin_bytes": prompt_bytes, "estimated_context_upper": single_read}
-        if document_bytes is not None:
-            size["document_bytes"] = document_bytes
-        return size
-
-    @staticmethod
-    def _codex_size(prompt_bytes: int, pages: int, image_bytes: int) -> dict[str, int]:
-        context = prompt_bytes + HEADROOM_TOKENS + CODEX_OUTPUT_RESERVE + pages * TOKENS_PER_PAGE
-        if (pages > IMAGE_MAX_PAGES or image_bytes > IMAGE_MAX_BYTES or prompt_bytes > STDIN_BYTES
-                or context > CODEX_CONTEXT):
-            raise CallRejected("Codex prompt or page images exceed the request size limit")
-        return {"stdin_bytes": prompt_bytes, "image_bytes": image_bytes, "estimated_context_upper": context}
 
     @staticmethod
     def _check_argv(argv: list[str], env: Mapping[str, str]) -> int:
@@ -532,11 +521,12 @@ class CliTransport:
 
     def run_request(self, request: TransportRequest) -> TransportResult:
         self.check_request(request)
-        route = _route(request)
+        route = request_route(request)
         # Resolve the folder so the prompt path, the read rule and the
         # placeholder agree where the temporary folder is a symlink.
         scratch = Path(tempfile.mkdtemp(prefix="marketsrecon-call-", dir=self.scratch_root)).resolve()
-        facts: dict[str, Any] = {"route": route, "prompt_transport": "stdin"}
+        facts: dict[str, Any] = {"mode": "subscription", "provider": f"{request.engine}-cli",
+                                 "route": route, "prompt_transport": "stdin"}
         try:
             os.chmod(scratch, 0o700)
             cwd, files = scratch / "cwd", scratch / "files"
@@ -593,7 +583,7 @@ class CliTransport:
         if route == "scoped_pdf":
             visual = request.visual_pdf
             pages = self._page_facts(visual, facts)
-            source = self._recorded_pdf(visual.pdf_path, files, request.input_file_hashes)
+            source = recorded_pdf(visual.pdf_path, files, request.input_file_hashes)
             scoped = files / "document.pdf"
             try:
                 facts["scoped_pdf_sha256"] = page_render.scoped_pdf(source, pages, scoped)
@@ -602,19 +592,19 @@ class CliTransport:
             facts["attached_pages"] = list(pages)
             read_path = str(scoped)
             prompt = rewrite_path(prompt, visual.pdf_path, read_path)
-            size = self._claude_size(_stdin_bytes(prompt), len(pages))
+            size = claude_size(stdin_bytes(prompt), len(pages))
             size["request_bytes"] = 6 * size["stdin_bytes"] + (4 * scoped.stat().st_size + 2) // 3 + 200_000
             if size["request_bytes"] > API_REQUEST_BYTES:
                 raise CallRejected("scoped PDF request exceeds the provider request size limit")
         elif route == "document_read":
             original = Path(request.document_read)
             copy = files / f"document{original.suffix.lower()}"
-            facts["document_sha256"] = self._private_copy(original, copy, request.input_file_hashes)
+            facts["document_sha256"] = private_copy(original, copy, request.input_file_hashes)
             read_path = str(copy)
             prompt = rewrite_path(prompt, original, read_path)
-            size = self._claude_size(_stdin_bytes(prompt), 0, document_bytes=copy.stat().st_size)
+            size = claude_size(stdin_bytes(prompt), 0, document_bytes=copy.stat().st_size)
         else:
-            size = self._claude_size(_stdin_bytes(prompt), 0)
+            size = claude_size(stdin_bytes(prompt), 0)
         facts["request_size"] = size
         return claude_command(binary, request, read_path), prompt
 
@@ -624,7 +614,7 @@ class CliTransport:
         if route == "page_images":
             visual = request.visual_pdf
             pages = self._page_facts(visual, facts)
-            source = self._recorded_pdf(visual.pdf_path, files, request.input_file_hashes)
+            source = recorded_pdf(visual.pdf_path, files, request.input_file_hashes)
             try:
                 rendered = page_render.render_page_images(source, pages, files)
             except page_render.PageRenderError as exc:
@@ -646,7 +636,7 @@ class CliTransport:
                                 "width": image.width, "height": image.height, "bytes": image.bytes}
                                for image in rendered]
             prompt = codex_image_prompt(prompt, visual.pdf_path, pages)
-        facts["request_size"] = self._codex_size(_stdin_bytes(prompt), len(pages), image_bytes)
+        facts["request_size"] = codex_size(stdin_bytes(prompt), len(pages), image_bytes)
         return codex_command(self.binaries["codex"], request, names), prompt
 
     @staticmethod
@@ -654,36 +644,6 @@ class CliTransport:
         facts["requested_pages"] = list(visual.requested_pages)
         facts["render_libraries"] = page_render.library_versions()
         return attached_pages(visual)
-
-    @staticmethod
-    def _copy_recorded(original: Path, copy: Path, expected: Mapping[str, str], label: str) -> tuple[str, str]:
-        """Copy a recorded input privately; return (recorded hash, hash of the copy)."""
-        original = Path(original)
-        recorded = expected.get(str(original.resolve()))
-        if recorded is None:
-            raise TransportStop(f"the {label} must be a recorded input file")
-        try:
-            with original.open("rb") as source, os.fdopen(
-                os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb",
-            ) as target:
-                shutil.copyfileobj(source, target)
-        except FileNotFoundError:
-            raise TransportStop(f"the {label} is missing") from None
-        return recorded, page_render.file_sha256(copy)
-
-    def _recorded_pdf(self, original: Path, files: Path, expected: Mapping[str, str]) -> Path:
-        """A private copy of the PDF, which must match the hash the call recorded for it."""
-        copy = files / "source.pdf"
-        recorded, digest = self._copy_recorded(original, copy, expected, "PDF to attach")
-        if digest != recorded:
-            raise TransportStop("the PDF changed after the call recorded its hash")
-        return copy
-
-    def _private_copy(self, original: Path, copy: Path, expected: Mapping[str, str]) -> str:
-        recorded, digest = self._copy_recorded(original, copy, expected, "document to read")
-        if digest != recorded:
-            raise TransportStop("the document changed after its hash was recorded")
-        return digest
 
 
 def _sha_text(value: str) -> str:

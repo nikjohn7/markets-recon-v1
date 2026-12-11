@@ -18,6 +18,15 @@ each call a private working folder, an allowlisted environment, and a stdin
 prompt, sends scoped PDFs to Claude and labelled page images to Codex,
 guards request sizes, checks provider output, and retries rate limits within
 the call's attempt budget.
+
+Batch plans can select API access per model family. In API mode Claude steps
+use the Anthropic Messages API and GPT steps use an OpenAI-compatible HTTPS
+endpoint. The summary command selects Claude access independently.
+API calls read keys from the environment, attach page images
+and use the same runner interface, call limits and resume. Resolving companion
+notes with `group resolve` requires the subscription CLIs. API-only setups
+can specify groups in the source CSV's `group` column.
+
 Start and resume use `--workers N` (default 3). With `--workers 1`, the
 coordinator processes units one at a time in its own process. With N greater
 than one, up to N units run at once in separate worker processes. In both modes,
@@ -34,6 +43,8 @@ and resume, and never repeats extraction. Its digests and firm pages use the sam
 
 ## Recent Changes
 
+- 2026-12-11: Updated [model access](tasks/05-model-access.md) after review. GPT endpoints require HTTPS, malformed model ID pairs fail during plan loading, and structured unknown-model errors stop the unit. The summary command offers only Claude access. Both transports share file verification and size checks. All 19 focused tests passed before the final change to disable API redirects, which was reviewed by inspection.
+- 2026-12-11: Implemented [model access](tasks/05-model-access.md). Plans freeze `subscription` (default, unchanged) or `api` access for Claude and GPT steps, the GPT base URL and per-stage provider model IDs; default plans keep their content and hash. API mode uses the pinned `anthropic` and `openai` SDKs, reads keys only from the environment, fails before any call when a key is missing, attaches page images, and retries a 429 or 5xx, including an overloaded Claude stream, by the existing rate-limit rule. Independent review found no key leak or mode mix-up; its error-handling findings were fixed. All 1,573 tests and 661 subtests passed, along with the installed-package check. A live API-mode run over the five reference documents needs separate owner approval.
 - 2026-12-11: Fixed three issues in [parallel processing](tasks/04-parallel-units.md). A stop during CLI launch now waits for process group registration. Invalid worker counts fail before the writer records an attempt. The proposed limit now covers the maximum number of flagged PDF chunks, including separate runs. All 1,568 tests and 661 subtests passed, along with the installed-package check and 24 private parity checks.
 - 2026-12-11: Implemented [parallel processing units](tasks/04-parallel-units.md). `--workers 1` runs extraction units, digests, and firm pages in the coordinator. Higher counts (default 3) use separate worker processes. The coordinator reserves every call against the cumulative limit. Attempts record the worker count and status shows it. Results match a one-worker run. Interrupts stop every worker, and resume reuses sealed units. If a worker is killed at the end of the grace period, the coordinator stops its registered CLI process groups. Independent review led to three coordinator fixes. The first full run's failures came from counting chunks in unreadable synthetic text. Counting that text as one chunk fixed the failures. All 334 tests in the affected files passed, followed by a clean full run of 1,552 tests and 661 subtests.
 - 2026-12-11: Resolved automated review of the production defaults branch. The Codex transport now passes the screened `CODEX_HOME`, whole-document reads use the 32,000-token read reserve, near-leaf merges must name a member row's leaf so a bad label is repaired, and the shared-evidence model default applies only to Codex. Recorded call settings now include the rate-limit policy, the binder verifier rejects Sources links without a destination, and narrow page images widen to fit their label. 1,546 tests pass.
@@ -50,7 +61,8 @@ and resume, and never repeats extraction. Its digests and firm pages use the sam
 
 The [production defaults and model transport](tasks/03-production-defaults.md)
 brief is complete, and its private engine parity check passed (24 passed, 0 failed).
-The [parallel processing units](tasks/04-parallel-units.md) brief is complete.
-Next is model access through either the subscription CLIs or a direct API,
-then the app worker and dashboard. Provider, deployment, and analyst workflow decisions
-remain open in the [product plan](PRODUCT_PLAN.md).
+The [parallel processing units](tasks/04-parallel-units.md) and
+[model access](tasks/05-model-access.md) briefs are complete. A live API-mode
+run over the five reference documents is a separate owner-approved step.
+Next are the app worker and dashboard. Provider, deployment, and analyst
+workflow decisions remain open in the [product plan](PRODUCT_PLAN.md).
