@@ -41,6 +41,9 @@ _UNSET: Any = object()
 # CODEX_MODELS raises. Adding the next model drop is a one-line edit here.
 CODEX_MODELS = ("gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol")
 DEFAULT_CODEX_MODEL = "gpt-5.5"
+# The Claude models a plan step may choose, by subscription or API. Engine
+# commands still accept any Claude alias or name; plans accept only these.
+CLAUDE_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 
 # Reasoning efforts accepted for codex across every model. `minimal` is
 # deliberately excluded - the floor is `low` (project decision; minimal also

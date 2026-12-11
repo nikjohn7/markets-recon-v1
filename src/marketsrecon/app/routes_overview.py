@@ -75,7 +75,8 @@ def _render(
     frozen = status.plan
     page_state = ov.page_state(view)
     job_dir = store.job_dir(bid)
-    panel = ov.plan_panel(frozen, view)
+    grouper = service.grouping_settings(store, bid) if frozen.grouping is not None else None
+    panel = ov.plan_panel(frozen, view, grouper)
     results = ov.load_results(job_dir) if page_state == "finished" else None
     rows = [] if page_state == "awaiting" else ov.unit_rows(job_dir, status, view, results)
     counts = ov.unit_counts(rows)

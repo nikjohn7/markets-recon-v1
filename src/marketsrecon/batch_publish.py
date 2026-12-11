@@ -15,6 +15,7 @@ from marketsrecon.batch_units import UnitCheckpoint, verify_recordings
 from marketsrecon.csvio import clean_cell, read_csv
 from marketsrecon.llm import Runner
 from marketsrecon.recording import RecordingContext
+from marketsrecon.transport_inputs import AccessStop
 
 
 _DIRECTORIES = {"reconcile": Path("reconciled"), "export": Path("exports")}
@@ -304,6 +305,10 @@ def _prepare(
                 os.fsync(handle.fileno())
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
+        raise
+    except AccessStop as exc:
+        # A refused near-leaf call stops the job; resume redoes this attempt.
+        writer.finish_attempt(attempt.attempt_id, "interrupted", error=str(exc))
         raise
     except Exception as exc:
         writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))

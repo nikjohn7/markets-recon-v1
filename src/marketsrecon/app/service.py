@@ -7,6 +7,7 @@ service does not store (names, frozen/approved/stop times, run records).
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import re
 import secrets
@@ -16,13 +17,16 @@ from pathlib import Path
 
 from marketsrecon import batch
 from marketsrecon.batch_groups import read_grouping_request
-from marketsrecon.batch_plan import BatchError, BatchPlan, access_in_use, check_model_access
+from marketsrecon.batch_plan import (
+    ACCESS_REFUSED, BatchError, BatchPlan, ModelSettings, access_in_use, check_model_access,
+    default_extraction_settings,
+)
 from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.batch_workers import validate_workers
 from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan
 from marketsrecon.summary_store import SummaryStore
 
-from marketsrecon.app import worker
+from marketsrecon.app import model_choice, worker
 from marketsrecon.app.errors import AppError, busy, classify, invalid
 from marketsrecon.app.formatting import fmt_datetime, fmt_int
 from marketsrecon.app.storage import DataDir, now_iso, outputs_for, valid_summary_id, write_json
@@ -104,7 +108,7 @@ class BatchView:
     line: str | None
     # Service status ("draft" before a job exists); "running" also for a live app run.
     state: str
-    # For Interrupted: "stopped", "process_ended" or "call_limit".
+    # For Interrupted: "stopped", "process_ended", "access" (a provider refused model access) or "call_limit".
     cause: str | None = None
     running: bool = False
     error: str | None = None
@@ -194,6 +198,8 @@ def batch_view(
         if stopped:
             return BatchView("Interrupted", NEUTRAL, f"Stopped {fmt_datetime(stopped)}", "interrupted",
                              cause="stopped", stopped_at=stopped, **counts)
+        if state.error and state.error.startswith(ACCESS_REFUSED):
+            return BatchView("Interrupted", NEUTRAL, state.error, "interrupted", cause="access", **counts)
         return BatchView("Interrupted", NEUTRAL, f"Process ended {fmt_datetime(state.updated_at)}", "interrupted",
                          cause="process_ended", **counts)
     if state.status == "failed":
@@ -230,11 +236,37 @@ def _grouping_request(data: DataDir, bid: str):
         raise classify(exc) from exc
 
 
+def grouping_settings(data: DataDir, bid: str) -> ModelSettings | None:
+    """The group resolution settings of the job's grouping request; None without one."""
+    try:
+        request = _grouping_request(data, bid)
+    except AppError:
+        return None
+    return request.settings if request is not None else None
+
+
+def _custom_options(models: dict, access: dict, title: str, stages) -> dict:
+    """Plan options for custom model choices: the chosen settings ("chosen"), access for the
+    families in use (unused families keep subscription) and provider model IDs."""
+    modes = {"claude": access.get("claude", "subscription"), "gpt": access.get("gpt", "subscription")}
+    chosen, api_models = model_choice.chosen_settings(models["steps"], stages, modes, title)
+    used = model_choice.plan_families({stage: settings.engine for stage, settings in chosen.items()})
+    return {
+        "chosen": chosen,
+        "claude_access": modes["claude"] if "claude" in used else "subscription",
+        "gpt_access": modes["gpt"] if "gpt" in used else "subscription",
+        "api_models": api_models or None,
+    }
+
+
 def plan_batch(data: DataDir, bid: str) -> BatchPlan:
     """Freeze the plan from the intake files and the registry choices; record frozen_at.
 
-    Group notes are passed when the job has a grouping request. The intake
-    becomes read-only once the plan is frozen.
+    Group notes are passed when the job has a grouping request. The
+    production profile freezes the default step settings; custom model
+    choices freeze each step's family, model and effort, with provider model
+    IDs for GPT steps by API. The intake becomes read-only once the plan is
+    frozen.
     """
     record = data.batch(bid)
     if record.get("frozen_at"):
@@ -244,11 +276,22 @@ def plan_batch(data: DataDir, bid: str) -> BatchPlan:
         raise invalid("Upload the source CSV first.", "Build plan refused.")
     notes = data.group_notes_path(bid)
     access = record.get("model_access") or {}
+    models = model_choice.batch_models(record)
+    options = {"claude_access": access.get("claude", "subscription"), "gpt_access": access.get("gpt", "subscription")}
+    if models["profile"] == model_choice.CUSTOM:
+        custom = _custom_options(models, access, "Build plan refused.", model_choice.BATCH_STEPS)
+        options = {key: value for key, value in custom.items() if key != "chosen" and value is not None}
+        options["settings"] = dataclasses.replace(default_extraction_settings(), **custom["chosen"])
+    request = _grouping_request(data, bid)
+    if request is not None:
+        wanted = model_choice.grouper_settings(record) or model_choice.production_settings(model_choice.GROUPER)
+        if request.settings != wanted:
+            raise invalid("The group notes were previewed with another group resolution model. "
+                          "Open the group notes, preview and approve them again.", "Build plan refused.")
     try:
         frozen = batch.plan(
             csv_path, data.job_dir(bid), outputs=outputs_for(record.get("outputs", "results_and_spreadsheets")),
-            notes_path=notes if _grouping_request(data, bid) is not None else None,
-            claude_access=access.get("claude", "subscription"), gpt_access=access.get("gpt", "subscription"),
+            notes_path=notes if request is not None else None, **options,
         )
     except Exception as exc:
         raise classify(exc) from exc
@@ -264,8 +307,10 @@ def preview_group_notes(data: DataDir, bid: str):
         raise invalid("The plan is frozen. Group notes cannot change.", "Group notes refused.")
     if not data.source_csv(bid).is_file() or not data.group_notes_path(bid).is_file():
         raise invalid("Upload the source CSV and the group notes first.", "Group notes refused.")
+    settings = model_choice.grouper_settings(record)
     try:
-        request = batch.preview_grouping(data.job_dir(bid), data.source_csv(bid), data.group_notes_path(bid))
+        request = batch.preview_grouping(data.job_dir(bid), data.source_csv(bid), data.group_notes_path(bid),
+                                         settings=settings)
     except Exception as exc:
         raise classify(exc) from exc
     with data.edit_batch(bid) as entry:
@@ -472,15 +517,26 @@ def summary_plan(data: DataDir, bid: str, sid: str) -> SummaryPlan:
 
 def plan_summary(
     data: DataDir, bid: str, sid: str, *, stages: tuple[str, ...] = SUMMARY_STAGES, title: str | None = None,
-    claude_access: str = "subscription",
+    claude_access: str = "subscription", gpt_access: str = "subscription", steps: dict | None = None,
 ) -> SummaryPlan:
-    """Freeze a summary plan for the finished batch and record it in the registry."""
+    """Freeze a summary plan for the finished batch and record it in the registry.
+
+    `steps` holds custom model choices for `digest` and `firm_page`; None keeps
+    the production profile. Firm page settings are passed only when firm pages
+    are planned.
+    """
     valid_summary_id(sid)
     if sid in data.batch(bid).get("summaries", {}):
         raise invalid("A summary with this ID exists. Choose another ID.", "Summary plan refused.")
+    options: dict = {"claude_access": claude_access}
+    if steps is not None:
+        planned = ("digest", "firm_page") if "firm_pages" in stages else ("digest",)
+        custom = _custom_options({"steps": steps}, {"claude": claude_access, "gpt": gpt_access},
+                                 "Summary plan refused.", planned)
+        options = {key: value for key, value in custom.items() if key != "chosen" and value is not None}
+        options.update(custom["chosen"])
     try:
-        frozen = batch.plan_summary(data.job_dir(bid), sid, stages=tuple(stages), title=title or None,
-                                    claude_access=claude_access)
+        frozen = batch.plan_summary(data.job_dir(bid), sid, stages=tuple(stages), title=title or None, **options)
     except Exception as exc:
         raise classify(exc) from exc
     with data.edit_batch(bid) as record:
@@ -539,6 +595,8 @@ def summary_view(
         if stopped:
             return SummaryView("Interrupted", NEUTRAL, f"Stopped {fmt_datetime(stopped)}", "interrupted",
                                cause="stopped", stopped_at=stopped, **common)
+        if state.error and state.error.startswith(ACCESS_REFUSED):
+            return SummaryView("Interrupted", NEUTRAL, state.error, "interrupted", cause="access", **common)
         return SummaryView("Interrupted", NEUTRAL, f"Process ended {fmt_datetime(state.updated_at)}", "interrupted",
                            cause="process_ended", **common)
     if state.status == "failed":

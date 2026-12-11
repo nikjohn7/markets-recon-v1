@@ -1,6 +1,6 @@
 {#- Summary plan form.
     Context: bid, view, state_line, form (outputs.PlanForm), error, rule, preview (outputs.PlanPreview|None),
-    batch_busy, existing (summary IDs), format_markdown. -#}
+    batch_busy, existing (summary IDs), format_markdown, models (model_choice.ModelChoice), differs_line. -#}
 {% extends "batch_base.html" %}
 {% import "_macros.html" as ui %}
 {% block title %}Plan summaries — {{ view.name }} — Markets Recon{% endblock %}
@@ -57,15 +57,25 @@
       </div>
       <p class="hint" id="binder-title-help">Optional. The binder formats Markdown (bullets, subheadings, code). Used only when Run through is Word binder; otherwise the title is turned off.</p>
     </fieldset>
-    <fieldset class="fieldset">
-      <legend class="legend legend--section">Model access</legend>
+    <fieldset class="fieldset stack stack--md" id="models">
+      <legend class="legend legend--section">Models</legend>
+      <p class="hint">Keep the production profile, or choose a model family, model and effort for each step. Each step lists only its family's models for the chosen access. Firm pages apply when Run through includes them.</p>
+      {{ ui.model_steps(models, differs_line, "/batches/" ~ bid ~ "/summaries") }}
+      {%- if "claude" in models.families %}
       <fieldset class="fieldset choice-row">
         <legend class="legend">Claude</legend>
-        <label class="choice"><input type="radio" name="claude_access" value="subscription"{% if form.claude_access != "api" %} checked{% endif %}> Subscription</label>
-        <label class="choice"><input type="radio" name="claude_access" value="api"{% if form.claude_access == "api" %} checked{% endif %}> API</label>
+        <label class="choice"><input type="radio" name="claude_access" value="subscription" data-model-auto{% if form.claude_access != "api" %} checked{% endif %}> Subscription</label>
+        <label class="choice"><input type="radio" name="claude_access" value="api" data-model-auto{% if form.claude_access == "api" %} checked{% endif %}> API</label>
       </fieldset>
-      <p class="text-body-md">GPT: not used by summaries.</p>
-      <p class="hint">Claude steps: source digests and firm pages. API mode reads <span class="mono">ANTHROPIC_API_KEY</span> from the server's environment. Keys are never shown or stored.</p>
+      {%- endif %}
+      {%- if "gpt" in models.families %}
+      <fieldset class="fieldset choice-row">
+        <legend class="legend">GPT</legend>
+        <label class="choice"><input type="radio" name="gpt_access" value="subscription" data-model-auto{% if form.gpt_access != "api" %} checked{% endif %}> Subscription</label>
+        <label class="choice"><input type="radio" name="gpt_access" value="api" data-model-auto{% if form.gpt_access == "api" %} checked{% endif %}> API</label>
+      </fieldset>
+      {%- endif %}
+      <p class="hint">Access shows for each model family a step uses. API mode reads <span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span> from the server's environment. Keys are never shown or stored.</p>
     </fieldset>
     <p class="hint">Workers are chosen when you approve and start the run (default 3).</p>
     <div class="row gap-md wrap">
@@ -77,7 +87,7 @@
       {%- endif %}
     </div>
   </form>
-  <aside class="stack stack--lg" aria-label="Sources and stages">
+  <aside class="stack stack--lg" aria-label="Sources and expected outputs">
     <div class="card card--tight stack stack--sm">
       <h3 class="text-headline-sm">Sources</h3>
       {%- if preview %}
@@ -101,25 +111,6 @@
       </dl>
       {%- if preview %}
       <p class="hint">Proposed call limit: {{ preview.limits["digests"] | count }} (Source digests), {{ preview.limits["firm-pages"] | count }} (Firm pages or Word binder). The limit lets every digest and firm page run twice, with repairs.</p>
-      {%- endif %}
-    </div>
-    <div class="card card--tight stack stack--sm">
-      <h3 class="text-headline-sm">Stage models</h3>
-      <p class="hint">Production defaults, frozen in the summary plan.</p>
-      {%- if preview %}
-      <div class="table-wrap">
-        <table class="table">
-          <caption class="sr-only">Summary stage models</caption>
-          <thead><tr><th scope="col">Stage</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
-          <tbody>
-            {%- for stage, family, model, effort in preview.models %}
-            <tr><th scope="row">{{ stage }}</th><td>{{ family }}</td><td class="mono">{{ model }}</td><td>{{ effort }}</td></tr>
-            {%- endfor %}
-          </tbody>
-        </table>
-      </div>
-      {%- else %}
-      <p class="text-body-md text-muted">{{ DASH }}</p>
       {%- endif %}
     </div>
   </aside>

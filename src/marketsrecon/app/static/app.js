@@ -144,6 +144,18 @@
     });
   });
 
+  /* Model choices: a changed profile, family or access choice submits Update models,
+     so each step lists its family's models. Without JavaScript, the button does the same. */
+  document.querySelectorAll("[data-model-auto]").forEach(function (input) {
+    input.addEventListener("change", function () {
+      var form = input.form;
+      var button = form && document.querySelector('[data-model-update][form="' + form.id + '"]');
+      if (!button && form) button = form.querySelector("[data-model-update]");
+      if (!button || typeof form.requestSubmit !== "function") return;
+      form.requestSubmit(button);
+    });
+  });
+
   window.MarketsRecon = {
     csrfToken: csrfToken,
     fetch: appFetch,

@@ -4,15 +4,22 @@ Form fields (stable; tests drive them):
 
     POST /batches                             name, files (repeatable file field)
     POST /batches/{bid}/files                 files (repeatable file field)
-    POST /batches/{bid}/plan                  name, outputs, claude_access, gpt_access, return_to
-                                              (all optional; missing ones keep the saved draft choices)
+    POST /batches/{bid}/plan                  name, outputs, claude_access, gpt_access, return_to, and the
+                                              model fields below (all optional; missing ones keep the saved
+                                              draft choices)
+    POST /batches/{bid}/models                name, outputs, claude_access, gpt_access and the model fields
+                                              below; saves them, refreshes the model lists and returns to setup
     POST /batches/{bid}/group-notes           notes (file) or notes_text (text); neither re-previews
                                               the stored notes
     POST /batches/{bid}/group-notes/approve   request_sha256
 
 `outputs` is "results_and_spreadsheets" or "results_only"; `claude_access`
-and `gpt_access` are "subscription" or "api". Every POST also carries
-`csrf_token`.
+and `gpt_access` are "subscription" or "api". The model fields are
+`model_profile` ("production" or "custom"), `all_family` ("claude" or "gpt",
+from the All Claude and All GPT buttons), and per step stage `S`
+(`analyze`, `checker`, `arbiter`, `quote_visual`, `evidence`, `reconcile`,
+`grouper`): `family_S`, `model_S`, `effort_S` and `shown_family_S` (see
+`model_choice`). Every POST also carries `csrf_token`.
 """
 from __future__ import annotations
 
@@ -33,7 +40,7 @@ from marketsrecon.batch_plan import BatchError, GroupBinding, build_units
 from marketsrecon.batch_store import JobStore
 from marketsrecon.model_access import ModelAccessError, normalize_base_url
 
-from marketsrecon.app import service, validation, worker
+from marketsrecon.app import model_choice, service, validation, worker
 from marketsrecon.app.errors import BUSY_DETAIL, BUSY_TITLE, AppError, classify, invalid
 from marketsrecon.app.storage import ACCESS_CHOICES, OUTPUT_CHOICES, DataDir, valid_batch_id
 from marketsrecon.app.web import data, redirect, render
@@ -44,8 +51,6 @@ SOURCE_FILE_SUFFIXES = frozenset({".csv", ".md", ".markdown", ".pdf"})
 MAX_NOTES_BYTES = 1024 * 1024
 GROUP_OPERATIONS = ("group_resolve",)
 BUSY_KINDS = frozenset({"busy", "batch_busy", "summary_running"})
-GROUPING_LINE = ("Resolving group notes makes 1 GPT call through the signed-in Codex CLI (subscription), "
-                 "whatever the batch's model access.")
 RESOLVE_REASON = "Resolve the group notes, or remove them, to build the plan."
 
 
@@ -196,6 +201,25 @@ def _store(data_dir: DataDir, bid: str, pairs: list[tuple[str, UploadFile]]) -> 
 def _refresh_grouping(data_dir: DataDir, bid: str) -> None:
     """After new files, preview the stored group notes again so the request matches them."""
     if not data_dir.group_notes_path(bid).is_file() or _read_request(data_dir, bid) is None:
+        return
+    try:
+        service.preview_group_notes(data_dir, bid)
+    except AppError:
+        pass
+
+
+def _sync_grouping(data_dir: DataDir, bid: str) -> None:
+    """After a model change, preview the stored notes again when the request names another
+    group resolution model, so the operator approves the request with the chosen model."""
+    if not data_dir.group_notes_path(bid).is_file():
+        return
+    try:
+        request = _read_request(data_dir, bid)
+    except AppError:
+        return
+    if request is None or request.settings == model_choice.effective_grouper(data_dir.batch(bid)):
+        return
+    if worker.live_run(data_dir, bid) is not None:
         return
     try:
         service.preview_group_notes(data_dir, bid)
@@ -379,12 +403,18 @@ def _setup_context(data_dir: DataDir, bid: str, *, error: AppError | None = None
     grouping = grouping_state(data_dir, bid, record)
     base_url, base_url_error = _gpt_base_url()
     access = record.get("model_access") or {}
+    modes = {"claude": access.get("claude", "subscription"), "gpt": access.get("gpt", "subscription")}
+    models = model_choice.batch_models(record)
+    stages = model_choice.BATCH_STEPS + ((model_choice.GROUPER,) if grouping.state != "none" else ())
     return {
         "bid": bid, "record": record, "report": report, "grouping": grouping,
         "outputs": record.get("outputs", "results_and_spreadsheets"),
-        "claude_access": access.get("claude", "subscription"), "gpt_access": access.get("gpt", "subscription"),
+        "claude_access": modes["claude"], "gpt_access": modes["gpt"],
         "base_url": base_url, "base_url_error": base_url_error, "base_url_env": OPENAI_BASE_URL_ENV,
-        "plan_reason": _plan_reason(report, grouping), "error": error, "grouping_line": GROUPING_LINE,
+        "plan_reason": _plan_reason(report, grouping), "error": error,
+        "grouping_line": model_choice.grouping_line(model_choice.effective_grouper(record)),
+        "models": model_choice.model_choice(models["profile"], models["steps"], stages, modes),
+        "differs_line": model_choice.DIFFERS,
     }
 
 
@@ -435,7 +465,9 @@ def _choice(form, key: str, allowed, current: str, message: str) -> str:
     return value
 
 
-def _save_choices(data_dir: DataDir, bid: str, form) -> None:
+def _save_choices(data_dir: DataDir, bid: str, form, *, refresh: bool = False) -> None:
+    """Save the name, outputs, model access and model choices; `refresh` resets models that no longer
+    suit their family's access mode (Update models)."""
     record = data_dir.batch(bid)
     access = record.get("model_access") or {}
     outputs = _choice(form, "outputs", OUTPUT_CHOICES, record.get("outputs", "results_and_spreadsheets"),
@@ -451,10 +483,18 @@ def _save_choices(data_dir: DataDir, bid: str, form) -> None:
             raise invalid("Enter a batch name of up to 200 characters.")
     else:
         name = record.get("name", "")
+    saved = model_choice.batch_models(record)
+    profile = model_choice.read_profile(form, saved["profile"])
+    steps = dict(saved["steps"])
+    if profile == model_choice.CUSTOM:
+        steps.update(model_choice.read_steps(
+            form, model_choice.BATCH_STEPS + (model_choice.GROUPER,), saved["steps"],
+            {"claude": claude, "gpt": gpt}, refresh=refresh))
     with data_dir.edit_batch(bid) as entry:
         entry["name"] = name
         entry["outputs"] = outputs
         entry["model_access"] = {"claude": claude, "gpt": gpt}
+        entry["models"] = {"profile": profile, "steps": steps}
 
 
 def _plan_refusal(error: AppError) -> AppError:
@@ -482,6 +522,7 @@ async def build_plan(request: Request, bid: str):
 
     try:
         _save_choices(data_dir, bid, form)
+        await run_in_threadpool(_sync_grouping, data_dir, bid)
         report = await run_in_threadpool(validation.report_for, data_dir, bid)
         reason = _plan_reason(report, grouping_state(data_dir, bid, data_dir.batch(bid)))
         if reason:
@@ -490,6 +531,23 @@ async def build_plan(request: Request, bid: str):
     except Exception as exc:
         return refuse(classify(exc))
     return redirect(f"/batches/{bid}")
+
+
+@router.post("/batches/{bid}/models")
+async def update_models(request: Request, bid: str):
+    """Save the setup choices and return to setup, so each step lists its family's models."""
+    data_dir = data(request)
+    form = await request.form()
+    if _draft(data_dir, bid) is None:
+        return redirect(f"/batches/{bid}")
+    try:
+        _save_choices(data_dir, bid, form, refresh=True)
+        await run_in_threadpool(_sync_grouping, data_dir, bid)
+    except Exception as exc:
+        error = classify(exc)
+        return render(request, "batch_setup.html", _setup_context(data_dir, bid, error=error),
+                      status_code=error.status_code)
+    return redirect(f"/batches/{bid}/setup#models")
 
 
 # --------------------------------------------------------------------------- #
@@ -503,7 +561,8 @@ def _notes_context(data_dir: DataDir, bid: str, *, error: AppError | None = None
     grouping = grouping_state(data_dir, bid, record)
     return {
         "bid": bid, "record": record, "report": report, "grouping": grouping, "error": error,
-        "grouping_line": GROUPING_LINE, "plan_reason": _plan_reason(report, grouping),
+        "grouping_line": model_choice.grouping_line(model_choice.effective_grouper(record)),
+        "plan_reason": _plan_reason(report, grouping),
     }
 
 

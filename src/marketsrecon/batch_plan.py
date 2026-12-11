@@ -38,10 +38,19 @@ API_MODEL_STAGES = {
     "analyze": "analyze", "checker": "checker", "arbiter": "arbiter", "quote_visual": "visual_verifier",
     "evidence": "shared_evidence", RECONCILE_STAGE: "reconcile_nearleaf",
 }
+# Plan stage -> the step's name in errors and on the dashboard.
+STEP_NAMES = {
+    "analyze": "extraction", "checker": "checker", "arbiter": "arbiter", "quote_visual": "visual check",
+    "evidence": "shared evidence", RECONCILE_STAGE: "near-leaf reconciliation", "grouper": "group resolution",
+}
 
 
 class BatchError(RuntimeError):
     """A batch input, persisted record, or execution requirement failed."""
+
+
+# A job that stopped because a provider refused model access records this prefix and the provider's message.
+ACCESS_REFUSED = "Model access refused"
 
 
 def choose_model_access(
@@ -80,6 +89,32 @@ def freeze_model_access(
         return model_access.freeze(access, stage_engines)
     except model_access.ModelAccessError as exc:
         raise BatchError(str(exc)) from None
+
+
+def check_stage_models(
+    stages: Mapping[str, ModelSettings], access: model_access.ModelAccess | None,
+    names: Mapping[str, str] = STEP_NAMES,
+) -> None:
+    """Fail unless every step's model suits its model family and that family's access mode.
+
+    A step's frozen model is the name its engine uses, so it is checked as a
+    subscription model. An API model ID for the step is checked against the
+    family's API models, which for GPT means any provider model ID that does
+    not name a Claude model.
+    """
+    try:
+        effective = access if access is not None else model_access.ModelAccess()
+        api_models = dict(effective.api_models)
+        for stage, settings in stages.items():
+            family = model_access.ENGINE_FAMILY[settings.engine]
+            step = names.get(stage, stage)
+            model_access.check_model(step, family, model_access.SUBSCRIPTION, settings.model)
+            if stage in api_models:
+                model_access.check_model(step, family, effective.mode(settings.engine), api_models[stage])
+    except model_access.ModelAccessError as exc:
+        raise BatchError(str(exc)) from None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise BatchError("Frozen model settings cannot be honored") from None
 
 
 def access_in_use(access: model_access.ModelAccess | None) -> dict:
@@ -563,6 +598,7 @@ class BatchPlan:
         if self.implementation != engine_hashes():
             raise BatchError("Frozen engine code, prompts, taxonomy or schema changed")
         check_model_access(self.model_access, self.stage_engines)
+        check_stage_models({stage: getattr(self.settings, stage) for stage in API_MODEL_STAGES}, self.model_access)
         self.manifest.verify()
         if self.grouping is not None:
             self.grouping.notes.verify()

@@ -15,8 +15,11 @@ reservation, so the cumulative call limit is checked and charged by one
 writer and no call starts once the limit is exhausted.
 
 When an item fails, no new item starts. Items already running finish and
-seal, and then the first failure is raised. An interrupt in the coordinator
-or in any worker stops every worker: each is interrupted once, keeps
+seal, and then the first failure is raised. When a provider refuses model
+access (``AccessStop``), the job stops at once instead, as for an interrupt:
+that attempt and every running one are marked interrupted, so resume redoes
+them once access is fixed. An interrupt in the coordinator or in any worker
+stops every worker: each is interrupted once, keeps
 recording its interrupted model call for a grace period, and is then killed.
 Its attempt is marked interrupted, so resume restarts it in a new attempt.
 Each worker reports the process group of every model CLI it starts, so when
@@ -48,6 +51,7 @@ from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import AttemptRecord, JobWriter
 from marketsrecon.llm import Runner
 from marketsrecon.recording import AttemptCompletion, AttemptReservation, RecordingContext
+from marketsrecon.transport_inputs import AccessStop
 
 
 DEFAULT_WORKERS = 3
@@ -141,6 +145,9 @@ def _run_inline(writer: JobWriter, item: WorkItem, runner: Runner | None) -> Non
         checked = item.check(attempt, prepared.call.run(runner, prepared.reserve))
     except (KeyboardInterrupt, SystemExit):
         writer.finish_attempt(attempt.attempt_id, "interrupted")
+        raise
+    except AccessStop as exc:
+        writer.finish_attempt(attempt.attempt_id, "interrupted", error=str(exc))
         raise
     except Exception as exc:
         writer.finish_attempt(attempt.attempt_id, "failed", error=str(exc))
@@ -237,6 +244,10 @@ class _Coordinator:
             raise KeyboardInterrupt
         if outcome[0] == "failed":
             error = _worker_error(*outcome[1:])
+            if isinstance(error, AccessStop):
+                # Every call of that model family would be refused: stop the job now.
+                self.writer.finish_attempt(attempt_id, "interrupted", error=str(error))
+                raise error
             self.writer.finish_attempt(attempt_id, "failed", error=str(error))
             self.error = self.error or error
             return
@@ -263,7 +274,7 @@ class _Coordinator:
         except Exception:
             # The worker exited or was stopped part way through a message.
             worker.process.join(timeout=_STOP_GRACE_SECONDS)
-            return ("failed", "WorkerExit", f"Worker process stopped with exit code {worker.process.exitcode}", True)
+            return ("failed", "WorkerExit", f"Worker process stopped with exit code {worker.process.exitcode}", True, False)
         if message[0] == "reserve":
             _, token, record_dir, raw = message
             try:
@@ -359,7 +370,9 @@ def _kill_cli_groups(cli_groups) -> None:
                 pass
 
 
-def _worker_error(kind: str, message: str, batch_error: bool) -> Exception:
+def _worker_error(kind: str, message: str, batch_error: bool, access_stop: bool) -> Exception:
+    if access_stop:
+        return AccessStop(message)
     if kind == DispatchError.__name__:
         return DispatchError(message)
     return BatchError(message) if batch_error else WorkerError(f"{kind}: {message}")
@@ -437,14 +450,14 @@ def _worker_main(
     except (KeyboardInterrupt, SystemExit):
         outcome = ("interrupted",)
     except BaseException as exc:
-        outcome = ("failed", type(exc).__name__, str(exc), isinstance(exc, BatchError))
+        outcome = ("failed", type(exc).__name__, str(exc), isinstance(exc, BatchError), isinstance(exc, AccessStop))
     else:
         outcome = ("done", result)
     try:
         try:
             connection.send(outcome)
         except (pickle.PicklingError, AttributeError, TypeError) as exc:
-            connection.send(("failed", type(exc).__name__, f"Worker result cannot be returned: {exc}", False))
+            connection.send(("failed", type(exc).__name__, f"Worker result cannot be returned: {exc}", False, False))
     except OSError:
         pass  # The coordinator has exited.
     finally:

@@ -15,6 +15,7 @@ from marketsrecon.batch_groups import (
     verify_grouping,
 )
 from marketsrecon.batch_plan import (
+    ACCESS_REFUSED,
     DEFAULT_OUTPUTS,
     BatchError,
     BatchPlan,
@@ -33,6 +34,7 @@ from marketsrecon.llm import Runner
 from marketsrecon.model_access import SUBSCRIPTION
 from marketsrecon.summary_dispatch import SummaryAuthorization
 from marketsrecon.summary_store import batch_exclusive_guard
+from marketsrecon.transport_inputs import AccessStop
 
 
 __all__ = (
@@ -225,6 +227,10 @@ def _process(
         except (KeyboardInterrupt, SystemExit):
             writer.update_state(status="interrupted", error="Job stopped before completion")
             raise
+        except AccessStop as exc:
+            # A refused key, account or model fails every call alike, so the job stops for resume.
+            writer.update_state(status="interrupted", error=f"{ACCESS_REFUSED}: {exc}")
+            raise BatchError(f"{ACCESS_REFUSED}: {exc}") from None
         except Exception as exc:
             writer.update_state(status="failed", error=str(exc))
             if isinstance(exc, BatchError):

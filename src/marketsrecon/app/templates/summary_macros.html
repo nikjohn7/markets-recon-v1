@@ -41,7 +41,7 @@
           <td>{% if run.view %}{{ ui.chip(run.view.label, run.view.colour) }}{% else %}{{ DASH }}{% endif %}</td>
           <td>{{ run.through }}</td>
           <td>{{ run.binder_title | dash }}</td>
-          <td>{{ run.claude_access }}</td>
+          <td>{{ run.access_text }}</td>
           <td class="tabular">{{ run.entry.frozen_at | datetime if run.entry.frozen_at else DASH }}</td>
           <td class="num">{{ run.calls }}</td>
           <td>{{ run.outputs_cell }}</td>
@@ -101,7 +101,7 @@
 {#- Run through · binder title · model access · workers. -#}
 {% macro settings_line(run) -%}
 Run through: {{ run.through }}
-{%- if run.has_binder and run.binder_title %} · Binder title “{{ run.binder_title }}”{% endif %} · {{ run.claude_access }}
+{%- if run.has_binder and run.binder_title %} · Binder title “{{ run.binder_title }}”{% endif %} · {{ run.access_text }}
 {%- if run.status and run.status.workers %} · Workers: {{ run.status.workers }}{% endif %}
 {%- endmacro %}
 
