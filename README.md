@@ -4,7 +4,7 @@ Markets Recon extracts investment views from source documents and ties each
 view to evidence. The Python engine includes a fixed 396-leaf taxonomy,
 deterministic scoring, evidence checks, reconciliation, and spreadsheet and
 Word export. This repository provides the Python engine, shared batch service,
-and operator and stage-level terminal commands. The application roadmap is in
+a self-hosted dashboard, and operator and stage-level terminal commands. The application roadmap is in
 the [product plan](PRODUCT_PLAN.md).
 
 ## Install
@@ -18,6 +18,31 @@ python3.11 -m venv .venv
 
 The tests use synthetic inputs and fake model runners. Some PDF and HTML tests
 use PDF utilities or a Playwright browser when installed.
+
+## Run the dashboard
+
+The dashboard is a small web app over the same batch and summary services.
+One operator can create a batch from uploaded files, review and approve its
+plan, watch progress, stop and resume it, read results with their evidence,
+see failures, run summaries, and download every output. Set `DATA_DIR` to a
+private folder outside the checkout. It holds uploads, job directories,
+approvals, background run records and a small JSON batch registry.
+
+```sh
+.venv/bin/python -m marketsrecon.app --data-dir "$DATA_DIR"
+```
+
+Open `http://127.0.0.1:8000`. The app listens on localhost by default and
+has no login, so keep it there or put it behind your own access control.
+`--host` and `--port` change the address. A request must name the listening
+host or a name given with `--allowed-host`. Start, resume, grouping and
+summary runs run in a background process that uses the batch service with
+the approved workers. Stopping a batch interrupts that process, as Ctrl-C
+does in a terminal, and the batch shows Interrupted until it is resumed.
+Pages read the service's own status, so restarting the app loses nothing.
+API keys for API model access are read from the app's environment and are
+never shown or stored. Results are read-only in the app. Record review
+decisions in the exported spreadsheet.
 
 ## Process a resumable batch
 
@@ -482,6 +507,7 @@ machine results and firm pages.
 See [current state](STATE.md), [Task 01, Shared resumable batch runner](tasks/01-resumable-batch-runner.md),
 [Task 02, Batch summaries and binder](tasks/02-batch-summaries.md),
 [Task 03, Production defaults and model transport](tasks/03-production-defaults.md),
-[Task 04, Parallel processing units](tasks/04-parallel-units.md), and
-[Task 05, Model access](tasks/05-model-access.md).
+[Task 04, Parallel processing units](tasks/04-parallel-units.md),
+[Task 05, Model access](tasks/05-model-access.md), and
+[Task 06, Dashboard](tasks/06-dashboard.md).
 [AGENTS.md](AGENTS.md) is the shared guide for implementation and review.

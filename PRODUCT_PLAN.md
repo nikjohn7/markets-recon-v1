@@ -4,8 +4,9 @@
 
 Markets Recon V1 is the application source repository and the engineering
 history the client can receive at handover. The dashboard supports document
-submission, processing status, evidence review, analyst decisions, exports,
-and access to earlier batches. The maintainer can start the same batch from a
+submission, processing status, read-only evidence review, exports, and
+access to earlier batches. In V1, analysts record review decisions in the
+exported spreadsheet. The maintainer can start the same batch from a
 terminal using a source list. Maintain the engine and shared job service in
 this repository.
 
@@ -14,7 +15,7 @@ this repository.
 | Engine | Ingest documents, extract and check views, reconcile evidence, and produce results |
 | Batch service | Validate a plan, schedule processing, record attempts, resume safely, and publish complete outputs |
 | App backend and worker | Create batches, perform background work, and expose progress and results |
-| Dashboard | Submit documents, show batch progress, review evidence, record decisions, and download outputs |
+| Dashboard | Submit documents, show batch progress, review evidence, and download outputs |
 | Operator CLI | Start, inspect, and resume a batch through the shared service |
 
 The handoff target is one packaged application with the dashboard, backend,
@@ -43,7 +44,7 @@ view and treat a tie as uncertain. Count uncertain rows as votes and flag
 conflicts for review. Preserve retained passages and an audit of superseded
 contributors.
 
-Record analyst decisions as a separate append-only overlay keyed to the batch,
+After V1, record analyst decisions as a separate append-only overlay keyed to the batch,
 result ID, and result version. Retain the machine result and its evidence.
 Changed evidence or view requires reconfirmation. Export the effective
 reviewed result and regenerate or withhold summaries after material changes.
@@ -67,7 +68,8 @@ reviewed result and regenerate or withhold summaries after material changes.
    parallel with bounded concurrency. They share their run's authorization,
    call limit, and single-writer state.
 5. Reach models through either the subscription CLIs or a direct API,
-   selectable per deployment, reusing the shared page rendering. Check the
+   selectable per model family in each frozen plan, reusing the shared page
+   rendering. Check the
    account and billing for the chosen access route, and the CLI version when
    that route is a subscription CLI, before a live run.
 6. Connect the shared service to the app worker and an approved production
