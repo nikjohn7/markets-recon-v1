@@ -1,5 +1,6 @@
-/* Batch overview: unit filters, the approval summary line, a dialog reopened after a refused
-   action, and progress polling while the batch runs. Needs app.js (window.MarketsRecon). */
+/* Batch overview: status filters, the rounds switch on the Start form, reopening the dialog or
+   Advanced section of a refused action, and progress polling while the batch runs.
+   Needs app.js (window.MarketsRecon). */
 (function () {
   "use strict";
 
@@ -7,7 +8,7 @@
   if (!root || !window.MarketsRecon) return;
   var POLL_MS = 3000;
 
-  /* ------------------------------------------------------------ unit filters */
+  /* ---------------------------------------------------------- status filters */
 
   var currentFilter = "all";
 
@@ -22,11 +23,7 @@
       if (visible) shown += 1;
     });
     var footer = document.querySelector("[data-unit-footer]");
-    if (footer) {
-      var total = rows.length;
-      footer.textContent = "Showing " + formatCount(shown) + " of " + formatCount(total) +
-        (total === 1 ? " unit." : " units.");
-    }
+    if (footer) footer.textContent = "Showing " + formatCount(shown) + " of " + formatCount(rows.length) + ".";
   }
 
   document.addEventListener("click", function (event) {
@@ -45,31 +42,36 @@
     return isFinite(number) ? number.toLocaleString("en-US") : String(value);
   }
 
-  /* ------------------------------------------------- approval summary line */
+  /* ------------------------------------------- rounds switch on the Start form */
 
-  var approvalForm = document.querySelector("[data-approval-form]");
-  if (approvalForm) {
-    var limitInput = approvalForm.querySelector("[name=call_limit]");
-    var workersInput = approvalForm.querySelector("[name=workers]");
-    var desc = document.getElementById("approve-dialog-desc");
-    var updateSummary = function () {
-      if (!desc) return;
-      var digits = (limitInput.value || "").replace(/[,\s]/g, "");
-      var limit = /^\d+$/.test(digits) ? formatCount(Number(digits)) : "—";
-      var workers = (workersInput.value || "").trim() || "—";
-      desc.textContent = approvalForm.getAttribute("data-units-text") + ". Call limit " + limit + ". " +
-        approvalForm.getAttribute("data-access-text") + " Workers: " + workers + ".";
+  var roundsToggle = document.querySelector("[data-rounds-toggle]");
+  var roundSize = document.querySelector("[data-round-size]");
+  if (roundsToggle && roundSize) {
+    var syncRounds = function () {
+      roundSize.hidden = !roundsToggle.checked;
+      var input = roundSize.querySelector("input");
+      if (input) input.disabled = !roundsToggle.checked;
     };
-    limitInput.addEventListener("input", updateSummary);
-    workersInput.addEventListener("input", updateSummary);
+    roundsToggle.addEventListener("change", syncRounds);
+    syncRounds();
   }
 
-  /* ------------------------------------- reopen a dialog after a refusal */
+  /* -------------------- reopen a dialog or Advanced section after a refusal */
 
   var reopen = root.getAttribute("data-open-dialog");
-  if (reopen) window.MarketsRecon.openDialog(reopen, null);
+  if (reopen) {
+    var target = document.getElementById(reopen);
+    if (target && target.tagName === "DETAILS") {
+      target.open = true;
+      if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "center" });
+      var field = target.querySelector("input:not([type=hidden])");
+      if (field) field.focus();
+    } else {
+      window.MarketsRecon.openDialog(reopen, null);
+    }
+  }
 
-  /* ------------------------------------------------------------- polling */
+  /* ----------------------------------------------------------------- polling */
 
   if (root.getAttribute("data-state") !== "running") return;
   var initialFailed = root.getAttribute("data-failed-documents");
@@ -94,7 +96,7 @@
     return outer;
   }
 
-  function updateUnits(units) {
+  function updateRows(units) {
     units.forEach(function (unit) {
       var row = document.querySelector('tr[data-unit="' + CSS.escape(unit.unit_id) + '"]');
       if (!row) return;
@@ -103,7 +105,7 @@
         var cell = row.querySelector('[data-cell="status"]');
         if (cell) cell.replaceChildren(chip(unit.label, unit.colour));
       }
-      ["step", "calls", "duration", "reason"].forEach(function (name) {
+      ["step", "duration", "reason"].forEach(function (name) {
         var target = row.querySelector('[data-cell="' + name + '"]');
         if (target && target.textContent !== unit[name]) target.textContent = unit[name];
       });
@@ -126,7 +128,7 @@
     });
     setText('[data-filter-count="all"]', formatCount(total));
     setText("[data-stop-units]", formatCount(counts.done) + " done · " + formatCount(counts.running) +
-      " running · " + formatCount(counts.queued) + " queued");
+      " running · " + formatCount(counts.queued) + " waiting");
   }
 
   function updateStages(stages) {
@@ -150,12 +152,11 @@
     setText("#state-line", data.line);
     setText("#bar-label", data.bar_label);
     setText("#meta-line", data.meta);
-    setText("[data-stop-calls]", formatCount(data.calls_used) + " of " + formatCount(data.call_limit) + " calls used");
     var fill = document.querySelector("#units-bar .progress__fill");
     if (fill) fill.style.width = data.percent + "%";
     if (data.counts) updateCounts(data.counts, data.units ? data.units.length : 0);
     if (data.stages) updateStages(data.stages);
-    if (data.units) updateUnits(data.units);
+    if (data.units) updateRows(data.units);
     applyFilter();
     return true;
   });

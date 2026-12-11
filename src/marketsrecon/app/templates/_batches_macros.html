@@ -1,35 +1,36 @@
-{#- Macros for the new batch and group notes pages. Import with:
+{#- Macros for the new batch, check and group notes pages. Import with:
     {% import "_batches_macros.html" as bm %} -#}
 {% import "_macros.html" as ui %}
 
 {#- One line on where the group notes stand (routes_batches.Grouping). -#}
 {% macro grouping_status(grouping) -%}
-{%- if grouping.state == "notes" -%}Notes uploaded. Preview the grouping request.
-{%- elif grouping.state == "previewed" -%}Grouping request previewed. Approve 1 call to resolve it.
-{%- elif grouping.state == "resolving" -%}Resolving the group notes.
-{%- elif grouping.state == "resolved" -%}Resolved: {{ plural(grouping.groups | length, "companion group") }}, {{ plural(grouping.binding.warnings | length, "warning") }}.
-{%- elif grouping.state == "failed" -%}Grouping stopped. The plan cannot use these notes.
-{%- elif grouping.state == "error" -%}The grouping request cannot be read.
+{%- if grouping.state == "notes" -%}Notes added. Check them next.
+{%- elif grouping.state == "previewed" -%}Ready to group the documents.
+{%- elif grouping.state == "resolving" -%}Grouping the documents…
+{%- elif grouping.state == "resolved" -%}{{ plural(grouping.groups | length, "group") }} found.
+{%- elif grouping.state == "failed" -%}Grouping stopped.
+{%- elif grouping.state == "error" -%}The grouping can't be read.
 {%- endif -%}
 {%- endmacro %}
 
-{#- Validation issues (validation.Issue): the "Blocking:" / "Warning:" prefix carries the meaning;
-    icon and colour repeat it. Rows beyond the first sit behind a disclosure. -#}
+{#- Check results (validation.Issue). The "Must fix:" / "Check:" prefix carries the meaning; icon and
+    colour repeat it. A must-fix message already names its row; a thing to check lists its rows. -#}
 {% macro issue_list(issues) -%}
 <ul class="issue-list">
   {%- for issue in issues %}
-  <li class="issue issue--{{ issue.level }}">
-    <span class="issue__icon">{{ ui.icon("error" if issue.level == "blocking" else "warning", 20) }}</span>
+  {%- set blocking = issue.level == "blocking" %}
+  <li class="issue {{ 'issue--fix' if blocking else 'issue--warning' }}">
+    <span class="issue__icon">{{ ui.icon("error" if blocking else "warning", 20) }}</span>
     <div class="stack stack--xs grow">
       <p><span class="issue__prefix">{{ issue.prefix }}</span> {{ issue.message }}
         {%- if issue.code %} <span class="mono break-all">{{ issue.code }}</span>{% endif %}
-        {%- if issue.places %} ({{ issue.places[0].text }}){% endif %}</p>
+        {%- if not blocking and issue.places | length == 1 %} ({{ issue.places[0].text }}){% endif %}</p>
       {%- if issue.next_step %}<p class="text-body-sm text-muted">{{ issue.next_step }}</p>{% endif %}
-      {%- if issue.places | length > 1 %}
+      {%- if not blocking and issue.places | length > 1 %}
       <details class="details">
-        <summary>{{ ui.icon("expand_more") }}{{ plural(issue.places | length - 1, "more row") }} with this warning</summary>
+        <summary>{{ ui.icon("expand_more") }}Show the {{ plural(issue.places | length, "row") }}</summary>
         <ul class="issue__more text-body-sm">
-          {%- for place in issue.places[1:] %}<li>{{ place.text }}</li>{% endfor %}
+          {%- for place in issue.places %}<li>{{ place.text }}</li>{% endfor %}
         </ul>
       </details>
       {%- endif %}
@@ -45,4 +46,20 @@
   </li>
   {%- endfor %}
 </ul>
+{%- endmacro %}
+
+{#- File chooser for the CSV and its files: several files, a folder, or one zip, chosen or dropped.
+    batches.js fills the inputs from a drop (folders included) and keeps the summary line current. -#}
+{% macro file_drop(id, summary) -%}
+<div class="dropzone" data-dropzone>
+  <span aria-hidden="true">{{ ui.icon("upload", 24) }}</span>
+  <p class="text-body-md">Drop the files or the whole folder here, or</p>
+  <div class="row gap-sm wrap dropzone__buttons">
+    <input class="sr-only" id="{{ id }}-files" name="files" type="file" multiple accept=".csv,.md,.markdown,.pdf,.html,.htm,.zip" data-files>
+    <label class="btn btn--secondary dropzone__choose" for="{{ id }}-files">{{ ui.icon("description") }}Choose files</label>
+    <input class="sr-only" id="{{ id }}-folder" name="files" type="file" multiple webkitdirectory data-folder>
+    <label class="btn btn--secondary dropzone__choose" for="{{ id }}-folder">{{ ui.icon("folder") }}Choose a folder</label>
+  </div>
+  <p class="text-body-sm tabular" data-file-summary aria-live="polite">{{ summary }}</p>
+</div>
 {%- endmacro %}

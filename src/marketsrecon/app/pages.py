@@ -124,16 +124,24 @@ def _verified_copy(data: DataDir, bid: str, frozen: FrozenFile) -> Path:
     return copy
 
 
+def source_pdf(source: FrozenSource) -> FrozenFile | None:
+    """The frozen PDF whose pages a source shows: its paired PDF, or its own file when it is a PDF."""
+    if source.pdf_file is not None:
+        return source.pdf_file
+    return source.local_file if source.pdf_only else None
+
+
 def page_png(data: DataDir, bid: str, source_id: str, page: str) -> bytes:
     """One rendered physical page of a source's frozen PDF, as PNG bytes."""
     source = frozen_source(data, bid, source_id)
-    if source.pdf_file is None:
+    pdf = source_pdf(source)
+    if pdf is None:
         raise not_found("This document has no PDF.")
     if not isinstance(page, str) or PAGE.fullmatch(page) is None:
         raise not_found("This page does not exist.")
     number = int(page)
-    copy = _verified_copy(data, bid, source.pdf_file)
-    pages_dir = data.cache_dir(bid) / "pages" / source.pdf_file.sha256
+    copy = _verified_copy(data, bid, pdf)
+    pages_dir = data.cache_dir(bid) / "pages" / pdf.sha256
     image = pages_dir / page_render.image_name(number)
     if not image.is_file():
         try:
@@ -158,8 +166,10 @@ def page_png(data: DataDir, bid: str, source_id: str, page: str) -> bytes:
 
 
 def document_text(data: DataDir, bid: str, source_id: str) -> tuple[FrozenSource, str]:
-    """A source's frozen Markdown or text, decoded for display as escaped text."""
+    """A source's frozen Markdown or text, decoded for display as escaped text; a PDF source has none."""
     source = frozen_source(data, bid, source_id)
+    if source.pdf_only:
+        raise not_found("This document is a PDF. Open its pages from the results.")
     content = verified_bytes(data, bid, source.local_file)
     return source, content.decode("utf-8", errors="replace")
 

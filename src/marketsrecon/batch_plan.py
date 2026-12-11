@@ -185,10 +185,15 @@ class FrozenSource:
             "pdf_file": str(self.pdf_file.path) if self.pdf_file else "",
         }
 
+    @property
+    def pdf_only(self) -> bool:
+        """True when the source's own file is a PDF, read as a PDF source with no Markdown."""
+        return self.local_file.path.suffix.lower() == ".pdf"
+
     def engine_source(self) -> ingest.SourceRecord:
         return ingest.SourceRecord(
             self.source_id, self.firm, self.date, self.source, self.url,
-            ingest.resolve_url(self.url), "md", self.local_file.path,
+            ingest.resolve_url(self.url), "pdf" if self.pdf_only else "md", self.local_file.path,
             self.pdf_file.path if self.pdf_file else None,
         )
 
@@ -229,6 +234,10 @@ def _input_file(raw: str, root: Path, field: str, suffixes: frozenset[str]) -> F
     return frozen
 
 
+# A source's own file: Markdown, optionally paired with a PDF, or a PDF read as a PDF source.
+LOCAL_FILE_SUFFIXES = ingest.MARKDOWN_SUFFIXES | frozenset({".pdf"})
+
+
 def freeze_manifest(source_csv: str | Path) -> FrozenManifest:
     """Read local-only source rows in order using the engine's column aliases."""
     try:
@@ -263,8 +272,10 @@ def freeze_manifest(source_csv: str | Path) -> FrozenManifest:
                 raise BatchError(f"Duplicate source identity at CSV row {row_number}: {source_id}")
             seen_ids.add(source_id)
             try:
-                local = _input_file(fields["local_file"], path.parent, "local_file", ingest.MARKDOWN_SUFFIXES)
+                local = _input_file(fields["local_file"], path.parent, "local_file", LOCAL_FILE_SUFFIXES)
                 pdf_raw = fields.get("pdf_file", "")
+                if pdf_raw and local.path.suffix.lower() == ".pdf":
+                    raise BatchError("pdf_file pairs a PDF with a Markdown local_file; clear it for a PDF local_file")
                 pdf = _input_file(pdf_raw, path.parent, "pdf_file", frozenset({".pdf"})) if pdf_raw else None
                 ingest.resolve_url(fields["url"])
             except (BatchError, ValueError) as exc:
@@ -491,8 +502,16 @@ def source_chunk_count(source: FrozenSource, text_layout: str = ingest.DEFAULT_T
     """Count the Markdown text chunks the engine's chunker makes for `source` offline.
 
     Text that cannot be read fails at ingest before any model call, so it
-    counts as one chunk here and the plan still freezes.
+    counts as one chunk here and the plan still freezes. A PDF source counts
+    the engine's page chunks.
     """
+    if source.pdf_only:
+        try:
+            with pdfplumber.open(source.local_file.path) as pdf:
+                pages = len(pdf.pages)
+        except Exception:
+            return 1
+        return max(1, ceil(pages / ingest.PDF_PAGE_CHUNK_SIZE))
     try:
         markdown = source.local_file.path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):

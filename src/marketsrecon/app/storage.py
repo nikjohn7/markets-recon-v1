@@ -5,8 +5,9 @@ Layout under the data directory (directories 0o700, files 0o600):
     registry.json                 batch registry (JSON, no database)
     registry.lock                 lock file for registry updates; holds no data
     app-token                     per-installation form token
-    batches/<bid>/intake/         uploaded source CSV (sources.csv) and the files
-                                  it names, stored at the CSV's relative paths
+    batches/<bid>/intake/         the source CSV as uploaded (uploaded.csv), the CSV the
+                                  plan freezes (sources.csv) and the files it names,
+                                  stored at the CSV's relative paths (see validation.py)
     batches/<bid>/group-notes.txt
     batches/<bid>/approvals/      authorization JSON files written by the app
     batches/<bid>/job/            the batch service job directory
@@ -16,6 +17,8 @@ Layout under the data directory (directories 0o700, files 0o600):
 Registry record per batch (ISO 8601 UTC timestamps, `None` until set):
 
     name, created_at, frozen_at, approved_at,
+    name_auto         True while the name is the generated default (CSV name and date)
+    round_size        documents per round chosen at Start, or None to run straight through
     outputs           "results_and_spreadsheets" or "results_only"
     model_access      {"claude": "subscription"|"api", "gpt": "subscription"|"api"}
     approval          file name in approvals/ of the current batch approval
@@ -48,7 +51,7 @@ BATCH_ID = re.compile(r"[0-9a-f]{12}")
 RUN_ID = re.compile(r"[0-9a-f]{16}")
 SOURCE_CSV = "sources.csv"
 GROUP_NOTES = "group-notes.txt"
-UPLOAD_SUFFIXES = frozenset({".csv", ".md", ".markdown", ".txt", ".pdf"})
+UPLOAD_SUFFIXES = frozenset({".csv", ".md", ".markdown", ".txt", ".pdf", ".html", ".htm"})
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 OUTPUT_CHOICES = {
     "results_and_spreadsheets": ("reconcile", "export"),
@@ -78,6 +81,21 @@ def output_choice(outputs: tuple[str, ...] | list[str]) -> str:
         if tuple(outputs) == names:
             return choice
     raise invalid("Unknown outputs selection.")
+
+
+def check_name(name: object) -> str:
+    """A batch name of 1 to 200 printable characters, trimmed."""
+    text = name.strip() if isinstance(name, str) else ""
+    if not text or len(text) > 200 or any(ord(char) < 32 for char in text):
+        raise invalid("Enter a batch name of up to 200 characters.")
+    return text
+
+
+def default_name(csv_name: str | None, moment: datetime | None = None) -> str:
+    """"sources · 12 Dec 2026" from the CSV's file name and today's date."""
+    day = (moment or datetime.now()).strftime("%d %b %Y")
+    stem = PurePosixPath(csv_name or "").stem.replace("_", " ").strip()
+    return f"{stem[:150]} · {day}" if stem else f"Batch · {day}"
 
 
 def valid_batch_id(bid: object) -> str:
@@ -149,7 +167,7 @@ def _upload_parts(relative_path: object) -> tuple[str, ...]:
     if not parts or any(part in {"", ".", ".."} or part.startswith(".") for part in parts):
         raise invalid(f"File path is not allowed: {relative_path!r}")
     if PurePosixPath(relative_path).suffix.lower() not in UPLOAD_SUFFIXES:
-        raise invalid(f"File type is not allowed: {relative_path!r}. Use .csv, .md, .markdown, .txt or .pdf.")
+        raise invalid(f"This type of file cannot be used: {relative_path!r}. Use CSV, Markdown, PDF or HTML files.")
     return parts
 
 
@@ -238,12 +256,13 @@ class DataDir:
 
     def create_batch(
         self, name: str, *, outputs: str = DEFAULT_OUTPUT_CHOICE,
-        claude_access: str = "subscription", gpt_access: str = "subscription",
+        claude_access: str = "subscription", gpt_access: str = "subscription", name_auto: bool = False,
     ) -> str:
-        """Register a draft batch and create its private folders; returns the batch ID."""
-        name = (name or "").strip()
-        if not name or len(name) > 200 or any(ord(char) < 32 for char in name):
-            raise invalid("Enter a batch name of up to 200 characters.")
+        """Register a draft batch and create its private folders; returns the batch ID.
+
+        `name_auto` marks a generated name, which the source CSV's name replaces when it arrives.
+        """
+        name = check_name(name)
         outputs_for(outputs)
         if claude_access not in ACCESS_CHOICES or gpt_access not in ACCESS_CHOICES:
             raise invalid("Model access must be Subscription or API.")
@@ -253,7 +272,7 @@ class DataDir:
                 if bid not in registry["batches"]:
                     break
             registry["batches"][bid] = {
-                "name": name, "created_at": now_iso(), "frozen_at": None, "approved_at": None,
+                "name": name, "name_auto": name_auto, "created_at": now_iso(), "frozen_at": None, "approved_at": None,
                 "outputs": outputs, "model_access": {"claude": claude_access, "gpt": gpt_access},
                 "approval": None, "grouping": None, "runs": [], "summaries": {},
             }
@@ -304,7 +323,7 @@ class DataDir:
         the batch's plan is frozen. Replaces an earlier upload at the same path.
         """
         if self.batch(bid).get("frozen_at"):
-            raise invalid("The plan is frozen. Files cannot change; create a new batch.", "Upload refused.")
+            raise invalid("This batch has started, so its files can't change. Start a new batch.", "Upload refused.")
         parts = _upload_parts(relative_path)
         intake = _private_dir(self.intake_dir(bid)).resolve()
         parent = intake
@@ -362,7 +381,7 @@ class DataDir:
     def store_group_notes(self, bid: str, text: str) -> Path:
         """Write the batch's group notes (UTF-8); refused once the plan is frozen."""
         if self.batch(bid).get("frozen_at"):
-            raise invalid("The plan is frozen. Group notes cannot change; create a new batch.", "Upload refused.")
+            raise invalid("This batch has started, so its group notes can't change. Start a new batch.", "Upload refused.")
         path = self.group_notes_path(bid)
         if path.is_symlink():
             raise invalid("Group notes path is not allowed.")

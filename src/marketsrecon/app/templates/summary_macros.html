@@ -1,49 +1,50 @@
-{#- Summary run components shared by the Outputs page and the summary page.
+{#- Summary components shared by the Outputs page and the summary page.
     run: outputs.SummaryRun. Every value is autoescaped. -#}
 {% import "_macros.html" as ui %}
 
-{#- Header action "Plan summaries": only for a finished batch with its results ready. -#}
-{% macro plan_summaries_action(bid, view, batch_busy) -%}
+{#- Header action "Write summaries": only for a finished batch with its results ready. -#}
+{% macro write_summaries_action(bid, view, batch_busy) -%}
 {%- if view.outputs_ready and not batch_busy %}
-<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>
+<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Write summaries</a>
 {%- elif view.outputs_ready %}
 <div class="stack stack--xs outputs-action">
-  <button type="button" class="btn btn--primary" disabled aria-describedby="plan-summaries-reason">Plan summaries</button>
-  <p class="disabled-reason" id="plan-summaries-reason">Available when the batch is free.</p>
+  <button type="button" class="btn btn--primary" disabled aria-describedby="write-summaries-reason">Write summaries</button>
+  <p class="disabled-reason" id="write-summaries-reason">Available when the batch is not running.</p>
 </div>
 {%- endif %}
 {%- endmacro %}
 
-{#- Runs list: one row per summary ID. -#}
+{#- A summary's name: what it makes and when it was created. -#}
+{% macro run_name(run) -%}
+{%- set created = run.entry.created_at or run.entry.frozen_at -%}
+{{ run.through if run.plan else "Summary" }}{% if created %} · {{ created | datetime }}{% endif %}
+{%- endmacro %}
+
+{#- Summaries list: one row per summary; a row opens its summary page. -#}
 {% macro runs_table(bid, runs) -%}
 <div class="table-wrap">
   <div class="table-scroll">
     <table class="table">
-      <caption class="sr-only">Summary runs</caption>
+      <caption class="sr-only">Summaries of this batch</caption>
       <thead>
         <tr>
-          <th scope="col">Summary ID</th>
-          <th scope="col">State</th>
-          <th scope="col">Run through</th>
-          <th scope="col">Binder title</th>
+          <th scope="col">Summary</th>
+          <th scope="col">Status</th>
+          <th scope="col">Word report title</th>
           <th scope="col">Model access</th>
-          <th scope="col">Planned</th>
-          <th scope="col" class="num">Calls</th>
-          <th scope="col">Outputs</th>
+          <th scope="col">Downloads</th>
         </tr>
       </thead>
       <tbody>
         {%- for run in runs %}
-        <tr>
-          <th scope="row" class="mono">
-            {%- if run.registered %}<a class="link" href="/batches/{{ bid }}/summaries/{{ run.sid }}">{{ run.sid }}</a>{% else %}{{ run.sid }}{% endif -%}
+        {%- set href = "/batches/" ~ bid ~ "/summaries/" ~ run.sid %}
+        <tr{% if run.registered %} class="row-link" data-href="{{ href }}" tabindex="0"{% endif %}>
+          <th scope="row">
+            {%- if run.registered %}<a class="link" href="{{ href }}">{{ run_name(run) }}</a>{% else %}{{ run_name(run) }}{% endif -%}
           </th>
           <td>{% if run.view %}{{ ui.chip(run.view.label, run.view.colour) }}{% else %}{{ DASH }}{% endif %}</td>
-          <td>{{ run.through }}</td>
-          <td>{{ run.binder_title | dash }}</td>
+          <td>{{ (run.binder_title | dash) if run.has_binder else DASH }}</td>
           <td>{{ run.access_text }}</td>
-          <td class="tabular">{{ run.entry.frozen_at | datetime if run.entry.frozen_at else DASH }}</td>
-          <td class="num">{{ run.calls }}</td>
           <td>{{ run.outputs_cell }}</td>
         </tr>
         {%- endfor %}
@@ -53,9 +54,9 @@
 </div>
 {%- endmacro %}
 
-{#- Stage progress list: label, bar, "N of M", stage chip. -#}
+{#- Step progress list: label, bar, "N of M", step chip. -#}
 {% macro stage_list(run, live=false) -%}
-<ul class="summary-stages" aria-label="Stages"{% if live %} data-summary-stages{% endif %}>
+<ul class="summary-stages" aria-label="Steps"{% if live %} data-summary-stages{% endif %}>
   {%- for row in run.stages %}
   <li class="summary-stages__item" data-stage="{{ row.stage }}">
     <span class="summary-stages__name">{{ row.label }}</span>
@@ -67,12 +68,12 @@
 </ul>
 {%- endmacro %}
 
-{#- Downloads of a Done run: only its selected stages. -#}
+{#- Downloads of a Done summary: only what it made. Each row downloads its file. -#}
 {% macro downloads_table(bid, run) -%}
 <div class="table-wrap">
   <div class="table-scroll">
     <table class="table">
-      <caption class="sr-only">Downloads for {{ run.sid }}</caption>
+      <caption class="sr-only">Downloads for {{ run_name(run) }}</caption>
       <thead>
         <tr>
           <th scope="col">Output</th>
@@ -83,12 +84,13 @@
       </thead>
       <tbody>
         {%- for item in run.downloads %}
-        <tr>
+        {%- set href = "/batches/" ~ bid ~ "/summaries/" ~ run.sid ~ "/downloads/" ~ item.name %}
+        <tr class="row-link" data-href="{{ href }}" tabindex="0">
           <th scope="row">{{ item.label }}</th>
           <td>{% if item.mono %}<span class="mono">{{ item.files }}</span>{% else %}{{ item.files }}{% endif %}</td>
           <td>{{ item.contents }}</td>
           <td class="text-right">
-            <a class="btn btn--text btn--compact nowrap" href="/batches/{{ bid }}/summaries/{{ run.sid }}/downloads/{{ item.name }}" download aria-label="{{ item.aria }}">{{ ui.icon("download") }} {{ item.button }}</a>
+            <a class="btn btn--text btn--compact nowrap" href="{{ href }}" download aria-label="{{ item.aria }}">{{ ui.icon("download") }} {{ item.button }}</a>
           </td>
         </tr>
         {%- endfor %}
@@ -98,35 +100,33 @@
 </div>
 {%- endmacro %}
 
-{#- Run through · binder title · model access · workers. -#}
+{#- Word report title · model access. -#}
 {% macro settings_line(run) -%}
-Run through: {{ run.through }}
-{%- if run.has_binder and run.binder_title %} · Binder title “{{ run.binder_title }}”{% endif %} · {{ run.access_text }}
-{%- if run.status and run.status.workers %} · Workers: {{ run.status.workers }}{% endif %}
+{%- if run.has_binder and run.binder_title %}Word report title “{{ run.binder_title }}” · {% endif %}{{ run.access_text }}
 {%- endmacro %}
 
-{#- Planned · Approved · Done (duration) · calls. -#}
+{#- Created · Started · Done (duration). -#}
 {% macro times_line(run) -%}
 {%- set parts = [] -%}
-{%- if run.entry.frozen_at %}{% set _ = parts.append("Planned " ~ (run.entry.frozen_at | datetime)) %}{% endif -%}
-{%- if run.entry.approved_at %}{% set _ = parts.append("Approved " ~ (run.entry.approved_at | datetime)) %}{% endif -%}
+{%- set created = run.entry.created_at or run.entry.frozen_at -%}
+{%- if created %}{% set _ = parts.append("Created " ~ (created | datetime)) %}{% endif -%}
+{%- if run.entry.approved_at %}{% set _ = parts.append("Started " ~ (run.entry.approved_at | datetime)) %}{% endif -%}
 {%- if run.done_at %}{% set _ = parts.append("Done " ~ (run.done_at | datetime) ~ ((" (" ~ (run.duration | duration) ~ ")") if run.duration is not none else "")) %}{% endif -%}
-{%- if run.calls_line %}{% set _ = parts.append(run.calls_line) %}{% endif -%}
 {{ parts | join(" · ") }}
 {%- endmacro %}
 
-{#- Stale notice (no downloads, no resume). -#}
+{#- Out-of-date notice (no downloads, no resume). -#}
 {% macro stale_banner() -%}
-{{ ui.banner("warning", "Batch results changed; plan a new summary.", "This run was planned from earlier batch results, so it cannot start or resume and its outputs are withheld. Plan a new summary under a new summary ID.") }}
+{{ ui.banner("warning", "This summary is out of date.", "The batch results changed after it was set up, so it cannot start or resume and its downloads are withheld. Use Write summaries to start a new one.") }}
 {%- endmacro %}
 
-{#- One run card. link: show "Open summary run" for registered runs. -#}
+{#- One summary card. link: show "Open summary" for summaries made in the app. -#}
 {% macro run_card(bid, run, link=false, batch_sources=None) -%}
 <article class="card outputs-run" aria-labelledby="run-{{ run.sid }}">
   <div class="row row--between row--start gap-lg">
     <div class="stack stack--xs grow">
       <div class="row gap-md wrap">
-        <h3 class="text-headline-sm" id="run-{{ run.sid }}"><span class="text-muted">Summary run </span><span class="mono">{{ run.sid }}</span></h3>
+        <h3 class="text-headline-sm" id="run-{{ run.sid }}">{{ run_name(run) }}</h3>
         {%- if run.view %}{{ ui.chip(run.view.label, run.view.colour) }}{% endif %}
       </div>
       {%- if run.plan %}
@@ -134,7 +134,7 @@ Run through: {{ run.through }}
       {%- endif %}
       {%- set times = times_line(run) | trim %}
       {%- if run.view and run.view.cause %}
-      <p class="text-body-md text-muted tabular">{{ run.view.line }}{% if run.calls_line %} · {{ run.calls_line }}{% endif %}</p>
+      <p class="text-body-md text-muted tabular">{{ run.view.line }}</p>
       {%- elif times %}
       <p class="text-body-md text-muted tabular">{{ times }}</p>
       {%- endif %}
@@ -143,7 +143,7 @@ Run through: {{ run.through }}
       {%- endif %}
     </div>
     {%- if link and run.registered %}
-    <a class="btn btn--secondary btn--compact shrink-0" href="/batches/{{ bid }}/summaries/{{ run.sid }}">Open summary run</a>
+    <a class="btn btn--secondary btn--compact shrink-0" href="/batches/{{ bid }}/summaries/{{ run.sid }}">Open summary</a>
     {%- endif %}
   </div>
   {%- if run.error %}
@@ -151,31 +151,28 @@ Run through: {{ run.through }}
   {%- elif run.view.stale %}
   {{ stale_banner() }}
   {%- elif run.view.label == "Failed" %}
-  {{ ui.banner("error", "Summary run failed.", run.view.error, note="Fix the cause, then resume.") }}
+  {{ ui.banner("error", "This summary failed.", run.view.error, note="Fix the cause, then resume it from its page.") }}
   {%- elif run.downloads %}
   {{ downloads_table(bid, run) }}
   {%- endif %}
   {%- if not run.registered %}
-  <p class="text-body-sm text-muted">Planned with the batch command. Its state is shown here; manage it from the terminal.</p>
+  <p class="text-body-sm text-muted">Made with the terminal command. Its state is shown here; manage it from the terminal.</p>
   {%- endif %}
   {%- if run.plan and not run.error %}
-  <div class="stack stack--xs text-body-sm text-muted">
-    <p>{{ run.plan.sources | length | count }}{% if batch_sources %} of {{ batch_sources | count }}{% endif %} source{{ "" if (batch_sources or run.plan.sources | length) == 1 else "s" }} included.</p>
-    <p>Stored under <span class="mono">summaries/{{ run.sid }}/</span> in the batch job directory.</p>
-  </div>
+  <p class="text-body-sm text-muted">{{ run.plan.sources | length | count }}{% if batch_sources %} of {{ batch_sources | count }}{% endif %} document{{ "" if (batch_sources or run.plan.sources | length) == 1 else "s" }} included.</p>
   {%- endif %}
 </article>
 {%- endmacro %}
 
-{#- Frozen stage models of a summary plan. -#}
+{#- Model of each summary step, in plain words. -#}
 {% macro stage_models(run) -%}
 <div class="table-wrap">
   <table class="table">
-    <caption class="sr-only">Summary stage models</caption>
-    <thead><tr><th scope="col">Stage</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+    <caption class="sr-only">Model and effort for each summary step</caption>
+    <thead><tr><th scope="col">Step</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
     <tbody>
       {%- for stage, family, model, effort in run.stage_models %}
-      <tr><th scope="row">{{ stage }}</th><td>{{ family }}</td><td class="mono">{{ model }}</td><td>{{ effort }}</td></tr>
+      <tr><th scope="row">{{ stage }}</th><td>{{ family }} · {{ model }}</td><td>{{ effort }}</td></tr>
       {%- endfor %}
     </tbody>
   </table>

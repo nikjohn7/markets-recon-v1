@@ -60,6 +60,8 @@ class RunRequest:
     workers: int = batch.DEFAULT_WORKERS
     summary_id: str | None = None
     request_sha256: str | None = None
+    # Documents per round for a batch start or resume; None runs every remaining unit.
+    round_size: int | None = None
 
     def __post_init__(self):
         if self.operation not in OPERATIONS:
@@ -82,7 +84,7 @@ def _call(request: RunRequest, runner) -> None:
     if request.operation in BATCH_OPERATIONS:
         approval = batch.BatchAuthorization.load(request.authorization)
         operation = batch.start if request.operation == "start" else batch.resume
-        operation(job_dir, approval, runner=runner, workers=request.workers)
+        operation(job_dir, approval, runner=runner, workers=request.workers, round_size=request.round_size)
     elif request.operation == "group_resolve":
         approval = batch.GroupingAuthorization.load(request.authorization)
         batch.resolve_grouping(job_dir, request.request_sha256, approval, runner=runner)
@@ -312,6 +314,7 @@ def latest_outcome(
 def start_run(
     data: DataDir, bid: str, operation: str, *, authorization: str | Path,
     workers: int = batch.DEFAULT_WORKERS, summary_id: str | None = None, request_sha256: str | None = None,
+    round_size: int | None = None,
 ) -> str:
     """Write the run request, launch it and record the run in the registry; returns the run ID.
 
@@ -325,7 +328,7 @@ def start_run(
     request = RunRequest(
         run_id=run_id, batch_id=bid, operation=operation, job_dir=str(data.job_dir(bid)),
         authorization=str(authorization), outcome=str(folder / "outcome.json"), workers=workers,
-        summary_id=summary_id, request_sha256=request_sha256,
+        summary_id=summary_id, request_sha256=request_sha256, round_size=round_size,
     )
     write_json(request_file(request), request.to_json())
     with data.edit_batch(bid) as record:

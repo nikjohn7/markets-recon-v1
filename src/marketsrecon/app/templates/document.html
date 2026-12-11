@@ -1,4 +1,4 @@
-{#- A frozen Markdown or text input, shown as escaped text (never rendered as HTML).
+{#- A document's uploaded Markdown or text, frozen at upload, shown as escaped text (never rendered as HTML).
     Context: bid, view, source (FrozenSource), before, mark, after (mark: the cited passage, if found). -#}
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
@@ -8,8 +8,8 @@
 {% block content %}
 <div class="stack stack--lg">
   <a class="link row gap-xs" href="/batches/{{ bid }}/results">{{ ui.icon("arrow_back") }}{{ view.name }}: results</a>
-  {{ ui.page_header(source.source, meta=[source.firm] + ([source.date] if source.date else []) + [("Source ", source.source_id)]) }}
-  <p class="text-body-sm text-muted">The frozen input, shown as plain text.{% if mark %} The cited passage is highlighted.{% endif %}</p>
+  {{ ui.page_header(source.source, meta=[source.firm] + ([source.date] if source.date else [])) }}
+  <p class="text-body-sm text-muted">The document as it was uploaded, shown as plain text.{% if mark %} The cited passage is highlighted.{% endif %}</p>
   <div class="card card--tight">
     <pre class="document-text document-view">{{ before }}{% if mark %}<mark id="evidence" class="document-view__mark">{{ mark }}</mark>{% endif %}{{ after }}</pre>
   </div>

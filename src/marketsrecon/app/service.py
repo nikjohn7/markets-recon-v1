@@ -11,6 +11,10 @@ import dataclasses
 import os
 import re
 import secrets
+import shutil
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,16 +27,21 @@ from marketsrecon.batch_plan import (
 )
 from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.batch_workers import validate_workers
-from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan
-from marketsrecon.summary_store import SummaryStore
+from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan, validate_summary_id
+from marketsrecon.summary_store import SummaryStore, batch_exclusive_guard
 
 from marketsrecon.app import model_choice, worker
-from marketsrecon.app.errors import AppError, busy, classify, invalid
+from marketsrecon.app.errors import AppError, busy, classify, invalid, not_found
 from marketsrecon.app.formatting import fmt_datetime, fmt_int
-from marketsrecon.app.storage import DataDir, now_iso, outputs_for, valid_summary_id, write_json
+from marketsrecon.app.storage import DataDir, now_iso, outputs_for, valid_batch_id, valid_summary_id, write_json
 
 DEFAULT_WORKERS = batch.DEFAULT_WORKERS
+DEFAULT_ROUND_SIZE = batch.DEFAULT_ROUND_SIZE
 MAX_WORKERS = 32
+MAX_ROUND_SIZE = 100_000
+_ROUND = re.compile(r"round (\d+) of (\d+) finished")
+DELETE_BUSY_SECONDS = 10.0
+STOP_FIRST = "Stop it first, then delete it."
 SEALED = frozenset({"completed", "failed"})
 _CALL_LIMIT = re.compile(r"Authorized (?:batch|summary) call limit exhausted \((\d+) used\)")
 
@@ -45,23 +54,34 @@ RUNNING, NEUTRAL, FAILED, FINISHED, ATTENTION = "running", "neutral", "failed", 
 # --------------------------------------------------------------------------- #
 
 
+WORKERS_MESSAGE = "Documents processed at the same time must be a whole number from 1 to 32."
+
+
 def parse_workers(value: object) -> int:
-    """A worker count from form input (1 to 32)."""
+    """A worker count ("documents processed at the same time") from form input (1 to 32)."""
     try:
         workers = int(str(value).strip())
         validate_workers(workers)
     except (TypeError, ValueError, BatchError):
-        raise invalid("Workers must be a whole number from 1 to 32.") from None
+        raise invalid(WORKERS_MESSAGE) from None
     if workers > MAX_WORKERS:
-        raise invalid("Workers must be a whole number from 1 to 32.")
+        raise invalid(WORKERS_MESSAGE)
     return workers
 
 
 def parse_call_limit(value: object) -> int:
-    """A positive call limit from form input; thousands separators are accepted."""
+    """A positive call limit (the safety cap on model requests) from form input; thousands separators are accepted."""
     text = str(value if value is not None else "").strip().replace(",", "")
     if not text.isdigit() or int(text) < 1:
-        raise invalid("Call limit must be a whole number above 0.")
+        raise invalid("The safety cap on model requests must be a whole number above 0.")
+    return int(text)
+
+
+def parse_round_size(value: object) -> int:
+    """Documents per round from form input (at least 1)."""
+    text = str(value if value is not None else "").strip().replace(",", "")
+    if not text.isdigit() or not 1 <= int(text) <= MAX_ROUND_SIZE:
+        raise invalid("Documents per round must be a whole number above 0.")
     return int(text)
 
 
@@ -94,7 +114,7 @@ def frozen_plan(data: DataDir, bid: str) -> BatchPlan:
     except Exception as exc:
         raise classify(exc) from exc
     if frozen is None:
-        raise invalid("This batch has no frozen plan yet.", "No plan.")
+        raise invalid("This batch hasn't been set up yet.", "Not set up.")
     return frozen
 
 
@@ -108,13 +128,15 @@ class BatchView:
     line: str | None
     # Service status ("draft" before a job exists); "running" also for a live app run.
     state: str
-    # For Interrupted: "stopped", "process_ended", "access" (a provider refused model access) or "call_limit".
+    # For Interrupted: "stopped", "process_ended", "access" (a provider refused model access), "call_limit"
+    # or "round" (paused between rounds).
     cause: str | None = None
     running: bool = False
     error: str | None = None
     units: int = 0
     documents: int = 0
     units_done: int = 0
+    documents_done: int = 0
     failed_documents: int = 0
     calls_used: int | None = None
     call_limit: int | None = None
@@ -133,10 +155,20 @@ class BatchView:
     stopped_at: str | None = None
     # The refusal of the latest background run, when it ended in an error.
     refusal: AppError | None = None
+    # Documents per round chosen at Start (None: straight through); the round now running or just
+    # finished, and the number of rounds.
+    round_size: int | None = None
+    round: int | None = None
+    rounds: int | None = None
 
     @property
     def results_only(self) -> bool:
         return self.outputs == ("reconcile",)
+
+    @property
+    def round_line(self) -> str | None:
+        """"Round 2 of 3" while running in rounds; None otherwise."""
+        return f"Round {self.round} of {self.rounds}" if self.round and self.rounds and self.rounds > 1 else None
 
 
 def units_done(status: batch.BatchStatus) -> int:
@@ -145,6 +177,20 @@ def units_done(status: batch.BatchStatus) -> int:
     for source in status.sources:
         by_unit.setdefault(source.unit_id, []).append(source.status)
     return sum(all(item in SEALED for item in statuses) for statuses in by_unit.values())
+
+
+def _round_position(frozen: BatchPlan, status: batch.BatchStatus, round_size: int | None) -> tuple[int, int] | None:
+    """(round now running or next to run, number of rounds) for a round size; None without rounds."""
+    if not round_size:
+        return None
+    try:
+        rounds = batch.unit_rounds(frozen, round_size)
+    except BatchError:
+        return None
+    sealed = {source.unit_id for source in status.sources if source.status in SEALED}
+    unsealed = {source.unit_id for source in status.sources} - sealed
+    current = next((index for index, ids in enumerate(rounds, 1) if unsealed & set(ids)), len(rounds))
+    return current, len(rounds)
 
 
 def _refusal(outcome: dict | None, latest: dict | None) -> AppError | None:
@@ -168,13 +214,18 @@ def batch_view(
         approved_at=record.get("approved_at"), refusal=_refusal(outcome, latest),
     )
     if status is None or status.plan is None:
-        return BatchView("Draft", NEUTRAL, "Plan not built", "draft", **common)
+        return BatchView("Draft", NEUTRAL, "Not started", "draft", **common)
 
     frozen, state = status.plan, status.state
     failed_documents = sum(source.status == "failed" for source in status.sources)
     done = units_done(status)
+    documents_done = sum(source.status in SEALED for source in status.sources)
+    round_size = record.get("round_size") if isinstance(record.get("round_size"), int) else None
+    position = _round_position(frozen, status, round_size)
     counts = dict(
         units=len(frozen.units), documents=len(frozen.manifest.sources), units_done=done,
+        documents_done=documents_done, round_size=round_size,
+        round=position[0] if position else None, rounds=position[1] if position else None,
         failed_documents=failed_documents, calls_used=status.calls_used, call_limit=status.call_limit,
         calls_remaining=status.calls_remaining, workers=status.workers, outputs=tuple(frozen.outputs),
         outputs_ready=state.outputs_ready, review_status=state.review_status,
@@ -183,30 +234,32 @@ def batch_view(
     )
     live_batch_run = live_run is not None and live_run.get("operation") in worker.BATCH_OPERATIONS
     if state.status == "running" or (live_batch_run and state.status in {"queued", "interrupted", "failed"}):
-        line = f"{fmt_int(done)} of {fmt_int(len(frozen.units))} units done"
+        line = f"{fmt_int(documents_done)} of {fmt_int(len(frozen.manifest.sources))} documents done"
+        if position and position[1] > 1:
+            line = f"Round {position[0]} of {position[1]} · {line}"
         if failed_documents:
             line += f" · {fmt_int(failed_documents)} document{'s' if failed_documents != 1 else ''} failed"
         return BatchView("Running", RUNNING, line, "running", running=True, **counts)
     if state.status == "queued":
-        if record.get("approved_at"):
-            line = f"Plan frozen {fmt_datetime(record.get('frozen_at'))} · approved, not started"
-        else:
-            line = f"Plan frozen {fmt_datetime(record.get('frozen_at'))} · not yet approved"
-        return BatchView("Awaiting approval", NEUTRAL, line, "queued", **counts)
+        return BatchView("Ready to start", NEUTRAL, "Check the documents and models, then start.", "queued", **counts)
     if state.status == "interrupted":
+        paused = _ROUND.search(state.error or "") if (state.error or "").startswith(batch.ROUND_PAUSED) else None
+        if paused:
+            counts.update(round=int(paused.group(1)), rounds=int(paused.group(2)))
+            return BatchView("Paused", ATTENTION, f"Round {paused.group(1)} of {paused.group(2)} finished",
+                             "interrupted", cause="round", **counts)
         stopped = latest.get("stop_requested_at") if latest else None
         if stopped:
             return BatchView("Interrupted", NEUTRAL, f"Stopped {fmt_datetime(stopped)}", "interrupted",
                              cause="stopped", stopped_at=stopped, **counts)
         if state.error and state.error.startswith(ACCESS_REFUSED):
             return BatchView("Interrupted", NEUTRAL, state.error, "interrupted", cause="access", **counts)
-        return BatchView("Interrupted", NEUTRAL, f"Process ended {fmt_datetime(state.updated_at)}", "interrupted",
-                         cause="process_ended", **counts)
+        return BatchView("Interrupted", NEUTRAL, f"Stopped unexpectedly {fmt_datetime(state.updated_at)}",
+                         "interrupted", cause="process_ended", **counts)
     if state.status == "failed":
         if state.error and _CALL_LIMIT.search(state.error):
-            limit = status.call_limit if status.call_limit is not None else status.calls_used
-            line = f"Call limit reached ({fmt_int(status.calls_used)} of {fmt_int(limit)} calls used)"
-            return BatchView("Interrupted", NEUTRAL, line, "failed", cause="call_limit", **counts)
+            return BatchView("Interrupted", NEUTRAL, "Reached the safety cap on model requests", "failed",
+                             cause="call_limit", **counts)
         return BatchView("Failed", FAILED, state.error or "", "failed", **counts)
     if state.status == "partially_failed":
         label = f"Finished with {fmt_int(failed_documents)} failure{'s' if failed_documents != 1 else ''}"
@@ -270,24 +323,24 @@ def plan_batch(data: DataDir, bid: str) -> BatchPlan:
     """
     record = data.batch(bid)
     if record.get("frozen_at"):
-        raise invalid("The plan is already frozen.", "Plan exists.")
+        raise invalid("This batch is already set up.", "Already set up.")
     csv_path = data.source_csv(bid)
     if not csv_path.is_file():
-        raise invalid("Upload the source CSV first.", "Build plan refused.")
+        raise invalid("Upload the CSV first.", "Start refused.")
     notes = data.group_notes_path(bid)
     access = record.get("model_access") or {}
     models = model_choice.batch_models(record)
     options = {"claude_access": access.get("claude", "subscription"), "gpt_access": access.get("gpt", "subscription")}
-    if models["profile"] == model_choice.CUSTOM:
-        custom = _custom_options(models, access, "Build plan refused.", model_choice.BATCH_STEPS)
+    if model_choice.differs(models["steps"], model_choice.BATCH_STEPS):
+        custom = _custom_options(models, access, "Start refused.", model_choice.BATCH_STEPS)
         options = {key: value for key, value in custom.items() if key != "chosen" and value is not None}
         options["settings"] = dataclasses.replace(default_extraction_settings(), **custom["chosen"])
     request = _grouping_request(data, bid)
     if request is not None:
         wanted = model_choice.grouper_settings(record) or model_choice.production_settings(model_choice.GROUPER)
         if request.settings != wanted:
-            raise invalid("The group notes were previewed with another group resolution model. "
-                          "Open the group notes, preview and approve them again.", "Build plan refused.")
+            raise invalid("The group notes were checked with another model for Group documents. "
+                          "Open the group notes and group the documents again.", "Start refused.")
     try:
         frozen = batch.plan(
             csv_path, data.job_dir(bid), outputs=outputs_for(record.get("outputs", "results_and_spreadsheets")),
@@ -304,9 +357,9 @@ def preview_group_notes(data: DataDir, bid: str):
     """Freeze the grouping request for the stored notes; returns the service's `GroupingRequest`."""
     record = data.batch(bid)
     if record.get("frozen_at"):
-        raise invalid("The plan is frozen. Group notes cannot change.", "Group notes refused.")
+        raise invalid("This batch has started, so its group notes can't change.", "Group notes refused.")
     if not data.source_csv(bid).is_file() or not data.group_notes_path(bid).is_file():
-        raise invalid("Upload the source CSV and the group notes first.", "Group notes refused.")
+        raise invalid("Upload the CSV and the group notes first.", "Group notes refused.")
     settings = model_choice.grouper_settings(record)
     try:
         request = batch.preview_grouping(data.job_dir(bid), data.source_csv(bid), data.group_notes_path(bid),
@@ -329,7 +382,7 @@ def remove_group_notes(data: DataDir, bid: str) -> Path | None:
     recorded grouping call stays with its records. The next plan starts a new
     job. Returns the folder they moved to, or None when there was nothing to move.
     """
-    frozen = invalid("The plan is frozen. Group notes cannot change; create a new batch.", "Removal refused.")
+    frozen = invalid("This batch has started, so its group notes can't change. Start a new batch.", "Removal refused.")
     with data.edit_batch(bid) as entry:
         if entry.get("frozen_at"):
             raise frozen
@@ -385,7 +438,7 @@ def write_batch_approval(data: DataDir, bid: str, plan_sha256: str, call_limit: 
     limit = parse_call_limit(call_limit)
     frozen = frozen_plan(data, bid)
     if not _hex(plan_sha256, 64) or plan_sha256 != frozen.sha256:
-        raise invalid("The plan changed since this page loaded. Reload the page and approve again.", "Approval refused.")
+        raise invalid("The batch changed since this page loaded. Reload the page and start again.", "Start refused.")
     payload = {"job_id": frozen.job_id, "plan_sha256": frozen.sha256, "call_limit": limit}
     batch.BatchAuthorization.from_payload(payload)
     path = _approval_file(data, bid, "batch", payload)
@@ -399,10 +452,10 @@ def write_grouping_approval(data: DataDir, bid: str, request_sha256: str) -> Pat
     """Write the one-call grouping authorization for the current grouping request."""
     request = _grouping_request(data, bid)
     if request is None:
-        raise invalid("Preview the group notes first.", "Approval refused.")
+        raise invalid("Check the group notes first.", "Grouping refused.")
     if not _hex(request_sha256, 64) or request_sha256 != request.sha256:
-        raise invalid("The group notes changed since this page loaded. Reload the page and approve again.",
-                      "Approval refused.")
+        raise invalid("The group notes changed since this page loaded. Reload the page and try again.",
+                      "Grouping refused.")
     payload = {"job_id": request.job_id, "request_sha256": request.sha256, "call_limit": 1}
     batch.GroupingAuthorization.from_payload(payload)
     path = _approval_file(data, bid, "grouping", payload)
@@ -413,7 +466,7 @@ def write_grouping_approval(data: DataDir, bid: str, request_sha256: str) -> Pat
 
 def _approval_path(data: DataDir, bid: str, name: str | None) -> Path:
     if not name:
-        raise invalid("Approve the plan first.", "Not approved.")
+        raise invalid("Review the batch and press Start first.", "Not started.")
     return data.approvals_dir(bid) / Path(name).name
 
 
@@ -425,11 +478,11 @@ def _approval_path(data: DataDir, bid: str, name: str | None) -> Path:
 def _require_idle(data: DataDir, bid: str) -> None:
     """Refuse while a batch-level run or any summary run of the batch is live."""
     if worker.live_run(data, bid) is not None:
-        raise AppError("busy", "Another process is using this batch.", "Try again when it finishes.", 409)
+        raise busy()
     for sid in data.batch(bid).get("summaries", {}):
         if worker.live_run(data, bid, sid) is not None:
-            raise AppError("summary_running", "A summary run is in progress.",
-                           "The batch cannot resume until it ends.", 409)
+            raise AppError("summary_running", "A summary is being written.", "The batch can't resume until it finishes.",
+                           409)
 
 
 def _check_keys(frozen) -> None:
@@ -439,42 +492,51 @@ def _check_keys(frozen) -> None:
         raise classify(exc) from exc
 
 
-def start_batch(data: DataDir, bid: str, workers: object = DEFAULT_WORKERS) -> str:
-    """Start the approved batch in the background; returns the run ID."""
+def start_batch(data: DataDir, bid: str, workers: object = DEFAULT_WORKERS, round_size: int | None = None) -> str:
+    """Start the approved batch in the background; returns the run ID.
+
+    With `round_size`, the run processes one round of at most that many
+    documents and pauses; each Continue (`resume_batch`) runs the next round.
+    The round size is kept in the registry for the later rounds.
+    """
     count = parse_workers(workers)
     record = data.batch(bid)
     _require_idle(data, bid)
     status = batch_status(data, bid)
     if status is None or status.plan is None:
-        raise invalid("Build the plan first.", "Start refused.")
+        raise invalid("Set up the batch first.", "Start refused.")
     if status.state.status != "queued":
-        raise invalid("This batch has already started. Use Resume batch.", "Start refused.")
+        raise invalid("This batch has already started. Use Resume.", "Start refused.")
     _check_keys(status.plan)
     approval = _approval_path(data, bid, record.get("approval"))
-    return worker.start_run(data, bid, "start", authorization=approval, workers=count)
+    data.update_batch(bid, round_size=round_size)
+    return worker.start_run(data, bid, "start", authorization=approval, workers=count, round_size=round_size)
 
 
 def resume_batch(data: DataDir, bid: str, workers: object = DEFAULT_WORKERS, call_limit: object = None) -> str:
-    """Resume an interrupted or failed batch; with `call_limit`, approve that higher limit first."""
+    """Resume an interrupted or failed batch, or continue with its next round; with `call_limit`,
+    approve that higher limit first. The round size chosen at Start applies."""
     count = parse_workers(workers)
     _require_idle(data, bid)
     status = batch_status(data, bid)
     if status is None or status.plan is None:
-        raise invalid("Build the plan first.", "Resume refused.")
+        raise invalid("Set up the batch first.", "Resume refused.")
     if status.state.status == "running":
-        raise AppError("busy", "Another process is using this batch.", "Try again when it finishes.", 409)
+        raise busy()
     if status.state.status == "queued":
-        raise invalid("This batch has not started. Use Approve and start.", "Resume refused.")
+        raise invalid("This batch has not started. Use Start.", "Resume refused.")
     if status.state.outputs_ready:
         raise invalid("This batch has finished.", "Resume refused.")
     _check_keys(status.plan)
     if call_limit not in (None, ""):
         limit = parse_call_limit(call_limit)
         if status.call_limit is not None and limit <= status.call_limit:
-            raise invalid(f"Enter a call limit above {fmt_int(status.call_limit)}.", "Approval refused.")
+            raise invalid(f"Enter a safety cap above {fmt_int(status.call_limit)}.", "Resume refused.")
         write_batch_approval(data, bid, status.plan.sha256, limit)
-    approval = _approval_path(data, bid, data.batch(bid).get("approval"))
-    return worker.start_run(data, bid, "resume", authorization=approval, workers=count)
+    record = data.batch(bid)
+    round_size = record.get("round_size") if isinstance(record.get("round_size"), int) else None
+    approval = _approval_path(data, bid, record.get("approval"))
+    return worker.start_run(data, bid, "resume", authorization=approval, workers=count, round_size=round_size)
 
 
 def stop_batch(data: DataDir, bid: str) -> None:
@@ -515,24 +577,37 @@ def summary_plan(data: DataDir, bid: str, sid: str) -> SummaryPlan:
         raise classify(exc) from exc
 
 
+def next_summary_id(data: DataDir, bid: str) -> str:
+    """The first free ID of the form summary-N, among registered summaries and the job's summary folders."""
+    taken = set(data.batch(bid).get("summaries", {}))
+    root = data.job_dir(bid) / "summaries"
+    if root.is_dir():
+        taken.update(path.name for path in root.iterdir())
+    number = 1
+    while f"summary-{number}" in taken:
+        number += 1
+    return f"summary-{number}"
+
+
 def plan_summary(
-    data: DataDir, bid: str, sid: str, *, stages: tuple[str, ...] = SUMMARY_STAGES, title: str | None = None,
-    claude_access: str = "subscription", gpt_access: str = "subscription", steps: dict | None = None,
+    data: DataDir, bid: str, sid: str | None = None, *, stages: tuple[str, ...] = SUMMARY_STAGES,
+    title: str | None = None, claude_access: str = "subscription", gpt_access: str = "subscription",
+    steps: dict | None = None,
 ) -> SummaryPlan:
     """Freeze a summary plan for the finished batch and record it in the registry.
 
-    `steps` holds custom model choices for `digest` and `firm_page`; None keeps
-    the production profile. Firm page settings are passed only when firm pages
-    are planned.
+    Without `sid`, the next free summary-N ID is used. `steps` holds custom
+    model choices for `digest` and `firm_page`; None keeps the recommended
+    settings. Firm page settings are passed only when firm pages are planned.
     """
-    valid_summary_id(sid)
+    sid = valid_summary_id(sid) if sid is not None else next_summary_id(data, bid)
     if sid in data.batch(bid).get("summaries", {}):
-        raise invalid("A summary with this ID exists. Choose another ID.", "Summary plan refused.")
+        raise invalid("A summary with this ID exists.", "Summary refused.")
     options: dict = {"claude_access": claude_access}
     if steps is not None:
         planned = ("digest", "firm_page") if "firm_pages" in stages else ("digest",)
         custom = _custom_options({"steps": steps}, {"claude": claude_access, "gpt": gpt_access},
-                                 "Summary plan refused.", planned)
+                                 "Summary refused.", planned)
         options = {key: value for key, value in custom.items() if key != "chosen" and value is not None}
         options.update(custom["chosen"])
     try:
@@ -585,11 +660,10 @@ def summary_view(
     if state.status == "running" or (live_run is not None and state.status in {"queued", "interrupted", "failed"}):
         return SummaryView("Running", RUNNING, None, "running", running=True, **common)
     if status.binding_error is not None:
-        return SummaryView("Stale", ATTENTION, "Batch results changed; plan a new summary.", state.status,
+        return SummaryView("Out of date", ATTENTION, "The batch results changed; start a new summary.", state.status,
                            stale=True, **common)
     if state.status == "queued":
-        line = None if summary.get("approved_at") else f"Plan frozen {fmt_datetime(summary.get('frozen_at'))} · not yet approved"
-        return SummaryView("Awaiting approval", NEUTRAL, line, "queued", **common)
+        return SummaryView("Ready to start", NEUTRAL, None, "queued", **common)
     if state.status == "interrupted":
         stopped = latest.get("stop_requested_at") if latest else None
         if stopped:
@@ -597,13 +671,12 @@ def summary_view(
                                cause="stopped", stopped_at=stopped, **common)
         if state.error and state.error.startswith(ACCESS_REFUSED):
             return SummaryView("Interrupted", NEUTRAL, state.error, "interrupted", cause="access", **common)
-        return SummaryView("Interrupted", NEUTRAL, f"Process ended {fmt_datetime(state.updated_at)}", "interrupted",
-                           cause="process_ended", **common)
+        return SummaryView("Interrupted", NEUTRAL, f"Stopped unexpectedly {fmt_datetime(state.updated_at)}",
+                           "interrupted", cause="process_ended", **common)
     if state.status == "failed":
         if state.error and _CALL_LIMIT.search(state.error):
-            limit = status.call_limit if status.call_limit is not None else status.calls_used
-            line = f"Call limit reached ({fmt_int(status.calls_used)} of {fmt_int(limit)} calls used)"
-            return SummaryView("Interrupted", NEUTRAL, line, "failed", cause="call_limit", **common)
+            return SummaryView("Interrupted", NEUTRAL, "Reached the safety cap on model requests", "failed",
+                               cause="call_limit", **common)
         return SummaryView("Failed", FAILED, state.error or "", "failed", **common)
     return SummaryView("Done", FINISHED, None, state.status, **common)
 
@@ -622,8 +695,8 @@ def write_summary_approval(data: DataDir, bid: str, sid: str, plan_sha256: str, 
     limit = parse_call_limit(call_limit)
     frozen = summary_plan(data, bid, sid)
     if not _hex(plan_sha256, 64) or plan_sha256 != frozen.sha256:
-        raise invalid("The summary plan changed since this page loaded. Reload the page and approve again.",
-                      "Approval refused.")
+        raise invalid("The summary changed since this page loaded. Reload the page and start again.",
+                      "Start refused.")
     payload = {"job_id": frozen.job_id, "summary_id": frozen.summary_id, "plan_sha256": frozen.sha256,
                "call_limit": limit}
     batch.SummaryAuthorization.from_payload(payload)
@@ -637,9 +710,9 @@ def write_summary_approval(data: DataDir, bid: str, sid: str, plan_sha256: str, 
 
 def _require_summary_idle(data: DataDir, bid: str, sid: str) -> None:
     if worker.live_run(data, bid, sid) is not None:
-        raise AppError("busy", "Another process is using this batch.", "Try again when it finishes.", 409)
+        raise busy()
     if worker.live_run(data, bid, operations=worker.BATCH_OPERATIONS) is not None:
-        raise AppError("batch_busy", "The batch is busy.", "Summary plans and runs wait until it is free.", 409)
+        raise AppError("batch_busy", "The batch is busy.", "Summaries wait until it is free.", 409)
 
 
 def start_summary_run(data: DataDir, bid: str, sid: str, workers: object = DEFAULT_WORKERS) -> str:
@@ -648,7 +721,7 @@ def start_summary_run(data: DataDir, bid: str, sid: str, workers: object = DEFAU
     _require_summary_idle(data, bid, sid)
     status = summary_status(data, bid, sid)
     if status.state.status != "queued":
-        raise invalid("This summary run has already started. Use Resume summary run.", "Start refused.")
+        raise invalid("This summary has already started. Use Resume.", "Start refused.")
     _check_keys(status.plan)
     approval = _approval_path(data, bid, data.summary_record(bid, sid).get("approval"))
     return worker.start_run(data, bid, "summary_start", authorization=approval, workers=count, summary_id=sid)
@@ -662,16 +735,17 @@ def resume_summary_run(
     _require_summary_idle(data, bid, sid)
     status = summary_status(data, bid, sid)
     if status.binding_error is not None:
-        raise AppError("stale_summary", "Summary plan is stale.", "Batch results changed; plan a new summary.", 409)
+        raise AppError("stale_summary", "This summary is out of date.", "The batch results changed; start a new summary.",
+                       409)
     if status.state.status == "queued":
-        raise invalid("This summary run has not started. Use Approve and start.", "Resume refused.")
+        raise invalid("This summary has not started. Use Start.", "Resume refused.")
     if status.state.outputs_ready:
-        raise invalid("This summary run is done.", "Resume refused.")
+        raise invalid("This summary is done.", "Resume refused.")
     _check_keys(status.plan)
     if call_limit not in (None, ""):
         limit = parse_call_limit(call_limit)
         if status.call_limit is not None and limit <= status.call_limit:
-            raise invalid(f"Enter a call limit above {fmt_int(status.call_limit)}.", "Approval refused.")
+            raise invalid(f"Enter a safety cap above {fmt_int(status.call_limit)}.", "Resume refused.")
         write_summary_approval(data, bid, sid, status.plan.sha256, limit)
     approval = _approval_path(data, bid, data.summary_record(bid, sid).get("approval"))
     return worker.start_run(data, bid, "summary_resume", authorization=approval, workers=count, summary_id=sid)
@@ -681,5 +755,120 @@ def stop_summary_run(data: DataDir, bid: str, sid: str) -> None:
     """Record the stop and interrupt the live summary run."""
     run = worker.live_run(data, bid, sid, operations=worker.SUMMARY_OPERATIONS)
     if run is None:
-        raise invalid("The summary run is not running.", "Stop refused.")
+        raise invalid("The summary is not running.", "Stop refused.")
     worker.stop_run(data, bid, run)
+
+
+# --------------------------------------------------------------------------- #
+# Delete
+# --------------------------------------------------------------------------- #
+
+
+def _running_refusal(what: str) -> AppError:
+    return AppError("busy", f"This {what} is running.", STOP_FIRST, 409)
+
+
+def _while_exclusive(open_lock: Callable, action: Callable[[], None], what: str) -> None:
+    """Run `action` while holding the writer lock `open_lock()` returns, waiting briefly for status reads.
+
+    A process that keeps the lock, such as a run from the terminal, refuses the delete.
+    """
+    deadline = time.monotonic() + DELETE_BUSY_SECONDS
+    while True:
+        try:
+            with open_lock():
+                action()
+            return
+        except JobBusy as exc:
+            if "summary run" in str(exc).lower() or time.monotonic() >= deadline:
+                raise _running_refusal(what) from None
+            time.sleep(0.2)
+
+
+@contextmanager
+def _job_exclusive(job: Path) -> Iterator[None]:
+    """The batch job's writer lock with the batch side of the summary exclusion."""
+    with JobStore(job).writer() as writer, batch_exclusive_guard(writer):
+        yield
+
+
+def _trash(folder: Path) -> Path:
+    """A new hidden name beside `folder` to move it to before it is removed."""
+    return folder.parent / f".deleting-{folder.name}-{secrets.token_hex(4)}"
+
+
+def delete_batch(data: DataDir, bid: str) -> None:
+    """Delete a batch: its folder in the data directory (uploads, job, summaries, approvals, runs) and its
+    registry entry. Refused while the batch, its grouping or any of its summaries runs.
+
+    Under the registry lock and the job's own writer lock, the batch folder is
+    renamed to a hidden name and its registry entry removed; the renamed
+    folder is then removed. Nothing outside the batch folder is touched.
+    """
+    folder = data.batch_dir(valid_batch_id(bid))
+    trash = _trash(folder)
+    with data.update_registry() as registry:
+        record = registry["batches"].get(bid)
+        if record is None:
+            raise not_found("No batch has this ID.")
+        if worker.live_run(data, bid) is not None or any(
+                worker.live_run(data, bid, sid) is not None for sid in record.get("summaries", {})):
+            raise _running_refusal("batch")
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise invalid("This batch's folder cannot be deleted from here.", "Delete refused.")
+        job = data.job_dir(bid)
+
+        def move() -> None:
+            if folder.exists():
+                os.replace(folder, trash)
+
+        if (job / "job.json").is_file() and not job.is_symlink():
+            _while_exclusive(lambda: _job_exclusive(job), move, "batch")
+        else:
+            move()
+        del registry["batches"][bid]
+    shutil.rmtree(trash, ignore_errors=True)
+
+
+def delete_summary(data: DataDir, bid: str, sid: str) -> None:
+    """Delete one summary: its folder in the batch job, its approvals and run records, and its registry
+    entry. Refused while it runs. The batch and its other summaries are untouched."""
+    valid_batch_id(bid)
+    sid = valid_summary_id(sid)
+    trash = _trash(data.batch_dir(bid) / sid)
+    with data.update_registry() as registry:
+        record = registry["batches"].get(bid)
+        if record is None:
+            raise not_found("No batch has this ID.")
+        entry = record.get("summaries", {}).get(sid)
+        if entry is None:
+            raise not_found("No summary has this ID.")
+        if worker.live_run(data, bid, sid) is not None:
+            raise _running_refusal("summary")
+        folder = data.job_dir(bid) / "summaries" / sid
+        runs = [run for run in record.get("runs", []) if run.get("summary_id") == sid]
+
+        def move() -> None:
+            trash.mkdir(mode=0o700)
+            if folder.exists():
+                os.replace(folder, trash / "summary")
+            approvals = data.batch_dir(bid) / "approvals"
+            # Exactly this summary's approval files (see `_approval_file`), not those of an ID it prefixes.
+            own = re.compile(rf"summary-{re.escape(sid)}-[0-9a-f]{{12}}\.json")
+            for path in approvals.iterdir() if approvals.is_dir() else ():
+                if own.fullmatch(path.name) and path.is_file() and not path.is_symlink():
+                    os.replace(path, trash / path.name)
+            for run in runs:
+                run_folder = data.batch_dir(bid) / "runs" / run["run_id"]
+                if run_folder.is_dir() and not run_folder.is_symlink():
+                    os.replace(run_folder, trash / f"run-{run['run_id']}")
+
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise invalid("This summary's folder cannot be deleted from here.", "Delete refused.")
+        if folder.is_dir():
+            _while_exclusive(lambda: SummaryStore(data.job_dir(bid), sid).writer(), move, "summary")
+        else:
+            move()
+        del record["summaries"][sid]
+        record["runs"] = [run for run in record.get("runs", []) if run.get("summary_id") != sid]
+    shutil.rmtree(trash, ignore_errors=True)

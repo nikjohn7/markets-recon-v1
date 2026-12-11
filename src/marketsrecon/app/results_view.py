@@ -161,7 +161,7 @@ def load_index(job_dir: Path) -> ResultsIndex:
 
 def source_links(plan) -> dict[str, SourceLink]:
     """Source ID to its frozen inputs, from the frozen plan's manifest."""
-    return {source.source_id: SourceLink(source.source_id, source.pdf_file is not None)
+    return {source.source_id: SourceLink(source.source_id, source.pdf_file is not None or source.pdf_only)
             for source in plan.manifest.sources}
 
 
@@ -330,7 +330,7 @@ def page_link(bid: str, index: ResultsIndex, links: dict[str, SourceLink], passa
         return None
     pages = passage.locator.pages
     verified = passage.match_basis in ("whole_page", "columns", "pdf_read")
-    if verified and source.has_pdf and document.pdf_sha256 and pages:
+    if verified and source.has_pdf and (document.pdf_sha256 or document.source_type == "pdf") and pages:
         page = pages[0]
         if document.pdf_page_count is None or page <= document.pdf_page_count:
             return PageLink(f"/batches/{bid}/sources/{source.source_id}/pages/{page}.png", f"p. {page}",
@@ -619,6 +619,7 @@ def evidence(bid: str, index: ResultsIndex, links: dict[str, SourceLink], result
 
 @dataclass(frozen=True)
 class FailedDocument:
+    source_id: str
     firm: str
     title: str
     unit_id: str
@@ -683,7 +684,7 @@ def failures_view(plan, status, index: ResultsIndex | None) -> FailuresView:
     failed_ids = [item.source_id for item in status.sources if item.status == "failed"] if status else []
     if index is None:
         documents = tuple(
-            FailedDocument(sources[sid].firm if sid in sources else DASH, sources[sid].source if sid in sources else sid,
+            FailedDocument(sid, sources[sid].firm if sid in sources else DASH, sources[sid].source if sid in sources else sid,
                            units.get(sid, DASH), DASH, DASH, "", "", "Include it in a new batch.", DASH, "")
             for sid in failed_ids)
         return FailuresView(False, documents, None, (), (), None)
@@ -719,7 +720,7 @@ def failures_view(plan, status, index: ResultsIndex | None) -> FailuresView:
         else:
             note = "This firm has no results from this batch."
         documents.append(FailedDocument(
-            firm, title, units.get(sid, DASH), _step(failure) if failure else DASH, reason,
+            sid, firm, title, units.get(sid, DASH), _step(failure) if failure else DASH, reason,
             failure.message if failure else "", code, _next_step(code), outcome, note,
         ))
 

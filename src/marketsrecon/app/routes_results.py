@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from marketsrecon.app import pages, results_view, service
 from marketsrecon.app.errors import AppError, not_found
 from marketsrecon.app.storage import valid_batch_id
-from marketsrecon.app.web import data, render
+from marketsrecon.app.web import data, redirect, render
 
 router = APIRouter()
 
@@ -100,7 +100,9 @@ def source_page(request: Request, bid: str, source_id: str, page: str):
 @router.get("/batches/{bid}/sources/{source_id}/document")
 def source_document(request: Request, bid: str, source_id: str):
     store = data(request)
-    source, text = pages.document_text(store, valid_batch_id(bid), source_id)
+    if pages.frozen_source(store, valid_batch_id(bid), source_id).pdf_only:
+        return redirect(f"/batches/{bid}/sources/{source_id}/pages/1.png")
+    source, text = pages.document_text(store, bid, source_id)
     record, status, view = service.view_batch(store, bid)
     before, mark, after = text, "", ""
     passage_id = request.query_params.get("passage") or ""

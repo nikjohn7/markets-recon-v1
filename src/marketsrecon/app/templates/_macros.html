@@ -68,10 +68,10 @@
 {#- Banner for an AppError (kind, title, message, banner). -#}
 {% macro error_banner(error, role=None) -%}
 {{ banner(error.banner, error.title, error.message, role=role,
-          note="Keys are read from the server's environment. They are never shown or stored." if error.kind == "missing_key" else None) }}
+          note="API keys are read from this computer's settings. They are never shown or stored." if error.kind == "missing_key" else None) }}
 {%- endmacro %}
 
-{#- Page header. meta: list of strings or ("Job ", "7c3e91a0") pairs, the second part
+{#- Page header. meta: list of strings or (label, value) pairs, the value
     in monospace, joined with " · ". line: the state line. live: make the line the polite live region.
     Actions: {% call ui.page_header(...) %}<button ...>{% endcall %} -#}
 {% macro page_header(title, chip_label=None, chip_colour="neutral", meta=None, line=None, live=False, line_id=None) -%}
@@ -97,18 +97,13 @@
 </div>
 {%- endmacro %}
 
-{#- Header meta for a batch from a service.BatchView. -#}
+{#- Header meta for a batch from a service.BatchView: "95 documents · Created 02 Dec 2026 · Started 02 Dec 2026, 09:12". -#}
 {% macro batch_meta(view) -%}
 {%- set items = [] -%}
-{%- if view.units %}{% set _ = items.append(plural(view.units, "unit") ~ " (" ~ plural(view.documents, "document") ~ ")") %}{% endif -%}
-{%- if view.job_id %}{% set _ = items.append(("Job ", view.job_id | short_job)) %}{% endif -%}
-{#- Before approval the state line carries "Plan frozen …", so the meta line leaves it out. -#}
-{%- if view.frozen_at and view.approved_at %}{% set _ = items.append("Plan frozen " ~ (view.frozen_at | datetime)) %}{% elif not view.frozen_at %}{% set _ = items.append("Created " ~ (view.created_at | date)) %}{% endif -%}
-{%- if view.approved_at %}{% set _ = items.append("Approved " ~ (view.approved_at | datetime)) %}{% endif -%}
-{%- for item in items -%}
-  {%- if not loop.first %} · {% endif -%}
-  {%- if item is string %}{{ item }}{% else %}{{ item[0] }}<span class="mono">{{ item[1] }}</span>{% endif -%}
-{%- endfor -%}
+{%- if view.documents %}{% set _ = items.append(plural(view.documents, "document")) %}{% endif -%}
+{%- if view.created_at %}{% set _ = items.append("Created " ~ (view.created_at | date)) %}{% endif -%}
+{%- if view.approved_at %}{% set _ = items.append("Started " ~ (view.approved_at | datetime)) %}{% endif -%}
+{{ items | join(" · ") }}
 {%- endmacro %}
 
 {#- Full batch page header from a service.BatchView, with optional actions via call. -#}
@@ -144,94 +139,145 @@
 {%- endmacro %}
 
 {#- Progress bar. hidden=True when visible text next to it says the same thing. -#}
-{% macro progress_bar(done, total, label="Units done", hidden=True, id=None) -%}
+{% macro progress_bar(done, total, label="Documents done", hidden=True, id=None) -%}
 {%- set percent = (100.0 * done / total) if total else 0 -%}
 {%- if hidden %}
 <div class="progress" aria-hidden="true"{% if id %} id="{{ id }}"{% endif %}><div class="progress__fill" style="width: {{ '%.1f' | format(percent) }}%"></div></div>
 {%- else %}
-<div class="progress" role="progressbar" aria-label="{{ label }}" aria-valuemin="0" aria-valuemax="{{ total }}" aria-valuenow="{{ done }}" aria-valuetext="{{ done | count }} of {{ total | count }} units done"{% if id %} id="{{ id }}"{% endif %}><div class="progress__fill" style="width: {{ '%.1f' | format(percent) }}%"></div></div>
+<div class="progress" role="progressbar" aria-label="{{ label }}" aria-valuemin="0" aria-valuemax="{{ total }}" aria-valuenow="{{ done }}" aria-valuetext="{{ done | count }} of {{ total | count }} documents done"{% if id %} id="{{ id }}"{% endif %}><div class="progress__fill" style="width: {{ '%.1f' | format(percent) }}%"></div></div>
 {%- endif %}
 {%- endmacro %}
 
-{#- Model access after freeze. access: batch_plan.access_in_use(...) dict; families: the
-    families the plan's steps use ("claude", "gpt"). -#}
+{#- Model access once started. access: batch_plan.access_in_use(...) dict; families: the
+    families the steps use ("claude", "gpt"). -#}
 {% macro model_access_readonly(access, families=("claude", "gpt")) -%}
 <dl class="dl">
   {%- if "claude" in families %}
   <dt>Claude</dt><dd>{{ access.claude | access }}</dd>
   {%- endif %}
   {%- if "gpt" in families %}
-  <dt>GPT</dt><dd>{{ access.gpt | access }}{% if access.gpt == "api" and access.gpt_base_url %} · <span class="mono">{{ access.gpt_base_url }}</span>{% endif %}</dd>
+  <dt>GPT</dt><dd>{{ access.gpt | access }}{% if access.gpt == "api" and access.gpt_base_url %} · <span class="mono break-all">{{ access.gpt_base_url }}</span>{% endif %}</dd>
   {%- endif %}
 </dl>
-<p class="text-body-sm text-muted">Model access is fixed in the plan. To change it, build a new plan.</p>
+<p class="text-body-sm text-muted">Access can't change once the batch has started.</p>
 {%- endmacro %}
 
-{#- Per-step model choice before freeze. models: model_choice.ModelChoice. form_id: the form the
-    inputs belong to when they sit outside it; update_action: where Update models and the
-    shortcuts submit. Changing a profile, family or access choice submits Update models (app.js). -#}
-{% macro model_steps(models, differs_line, update_action, form_id=None) -%}
-{%- set fa = (' form="' ~ form_id ~ '"') | safe if form_id else "" %}
-<fieldset class="choice-row">
-  <legend class="legend">Profile</legend>
-  <label class="choice"><input type="radio" name="model_profile" value="production"{{ fa }} data-model-auto{% if not models.custom %} checked{% endif %}> Production profile</label>
-  <label class="choice"><input type="radio" name="model_profile" value="custom"{{ fa }} data-model-auto{% if models.custom %} checked{% endif %}> Custom</label>
-</fieldset>
-<div class="table-wrap">
-  <div class="table-scroll">
+{#- ` form="ID"` when the inputs sit outside their form; nothing otherwise. -#}
+{% macro form_attr(form_id) -%}
+{%- if form_id %} form="{{ form_id }}"{% endif -%}
+{%- endmacro %}
+
+{#- Models table before start. models: model_choice.ModelChoice; differs_line: the note shown when
+    the table differs from the recommended settings; preset_action: where the Recommended settings,
+    All Claude and All GPT buttons submit without JavaScript; form_id: the form the inputs belong to
+    when they sit outside it. claude_access / gpt_access: "subscription" or "api". base_url: the GPT
+    API address, or base_url_error when it can't be used; base_url_env: the setting that changes it.
+    With JavaScript, app.js changes the table in place from the data-models JSON. -#}
+{% macro models_section(models, differs_line, preset_action, form_id=None, claude_access="subscription", gpt_access="subscription", base_url=None, base_url_error=None, base_url_env=None) -%}
+{%- set fa = form_attr(form_id) %}
+<div class="models stack stack--lg" data-models="{{ models.data }}">
+  <div class="models__presets row gap-sm wrap">
+    <button class="btn btn--secondary btn--compact" type="submit" name="preset" value="recommended" formaction="{{ preset_action }}" formnovalidate{{ fa }} data-preset="recommended">Recommended settings</button>
+    <button class="btn btn--secondary btn--compact" type="submit" name="preset" value="claude" formaction="{{ preset_action }}" formnovalidate{{ fa }} data-preset="claude">All Claude</button>
+    <button class="btn btn--secondary btn--compact" type="submit" name="preset" value="gpt" formaction="{{ preset_action }}" formnovalidate{{ fa }} data-preset="gpt">All GPT</button>
+  </div>
+
+  <div class="models__table">
     <table class="table">
       <caption class="sr-only">Model family, model and effort for each step</caption>
       <thead><tr><th scope="col">Step</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
       <tbody>
-        {%- if models.custom %}
         {%- for row in models.rows %}
-        <tr data-model-step="{{ row.stage }}">
-          <th scope="row">{{ row.label }}<input type="hidden" name="shown_family_{{ row.stage }}" value="{{ row.family }}"{{ fa }}></th>
+        {%- set sid = "step-" ~ row.stage %}
+        <tr data-stage="{{ row.stage }}">
+          <th scope="row" class="models__step">
+            <span class="row gap-xs">
+              <span class="font-medium">{{ row.label }}</span>
+              <span class="tip" tabindex="0" role="button" aria-label="About {{ row.label }}" aria-describedby="{{ sid }}-tip">
+                {{ icon("info", 16) }}
+                <span class="tip__pop" role="tooltip" id="{{ sid }}-tip">
+                  <span class="tip__line">{{ row.does }}</span>
+                  <span class="tip__line">Recommended: {{ row.recommended }}. {{ row.why }}</span>
+                </span>
+              </span>
+            </span>
+            <input type="hidden" name="shown_family_{{ row.stage }}" value="{{ row.family }}" data-role="shown"{{ fa }}>
+          </th>
           <td>
-            <select class="select" name="family_{{ row.stage }}" aria-label="{{ row.label }} family"{{ fa }} data-model-auto>
+            <select class="select" name="family_{{ row.stage }}" aria-label="{{ row.label }}: family" data-role="family"{{ fa }}>
               <option value="claude"{% if row.family == "claude" %} selected{% endif %}>Claude</option>
               <option value="gpt"{% if row.family == "gpt" %} selected{% endif %}>GPT</option>
             </select>
           </td>
           <td>
-            {%- if row.models is none %}
-            <input class="input mono" type="text" name="model_{{ row.stage }}" value="{{ row.model }}" maxlength="200" required autocomplete="off" spellcheck="false" aria-label="{{ row.label }} provider model ID"{{ fa }}>
-            {%- else %}
-            <select class="select mono" name="model_{{ row.stage }}" aria-label="{{ row.label }} model"{{ fa }}>
-              {%- for model in row.models %}
-              <option value="{{ model }}"{% if model == row.model %} selected{% endif %}>{{ model }}</option>
-              {%- endfor %}
-            </select>
-            {%- endif %}
+            <div class="stack stack--xs">
+              <select class="select" name="model_{{ row.stage }}" aria-label="{{ row.label }}: model" data-role="model"{{ fa }}>
+                {%- for value, text in row.models %}
+                <option value="{{ value }}"{% if value == row.model and not row.custom %} selected{% endif %}>{{ text }}</option>
+                {%- endfor %}
+                {%- if row.other %}
+                <option value="__other__"{% if row.custom %} selected{% endif %}>Other (type a model name)</option>
+                {%- endif %}
+              </select>
+              <input class="input mono" type="text" name="model_other_{{ row.stage }}" value="{{ row.model if row.custom else '' }}" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Model name" aria-label="{{ row.label }}: model name" data-role="other"{% if row.custom %} required{% else %} hidden{% endif %}{{ fa }}>
+            </div>
           </td>
           <td>
-            <select class="select" name="effort_{{ row.stage }}" aria-label="{{ row.label }} effort"{{ fa }}>
-              {%- for effort in row.efforts %}
-              <option value="{{ effort }}"{% if effort == row.effort %} selected{% endif %}>{{ effort }}</option>
+            <select class="select" name="effort_{{ row.stage }}" aria-label="{{ row.label }}: effort" data-role="effort"{{ fa }}>
+              {%- for value, text in row.efforts %}
+              <option value="{{ value }}"{% if value == row.effort %} selected{% endif %}>{{ text }}</option>
               {%- endfor %}
             </select>
           </td>
         </tr>
         {%- endfor %}
-        {%- else %}
-        {%- for row in models.production %}
-        <tr><th scope="row">{{ row.label }}</th><td>{{ row.family_name }}</td><td class="mono">{{ row.model }}</td><td>{{ row.effort }}</td></tr>
-        {%- endfor %}
-        {%- endif %}
       </tbody>
     </table>
   </div>
+
+  {#- The note is in the page text only while it applies; app.js shows it from data-differs-line
+      (URL-encoded) when the table changes. -#}
+  <p class="text-body-sm text-amber font-medium" data-differs data-differs-line="{{ differs_line | urlencode }}"{% if not models.differs %} hidden{% endif %}>{% if models.differs %}{{ differs_line }}{% endif %}</p>
+
+  <div class="access stack stack--sm">
+    <p class="label">How each model family is reached</p>
+    {%- for family, name, value in (("claude", "Claude", claude_access), ("gpt", "GPT", gpt_access)) %}
+    <div class="access-row" role="radiogroup" aria-labelledby="access-{{ family }}-label" data-access-row="{{ family }}"{% if family not in models.families %} hidden{% endif %}>
+      <span class="access-row__label" id="access-{{ family }}-label">{{ name }} access:</span>
+      <label class="choice"><input type="radio" name="{{ family }}_access" value="subscription"{{ fa }}{% if value != "api" %} checked{% endif %}> Subscription</label>
+      <label class="choice"><input type="radio" name="{{ family }}_access" value="api"{{ fa }}{% if value == "api" %} checked{% endif %}> API</label>
+    </div>
+    {%- endfor %}
+    <p class="text-body-sm text-muted" data-gpt-address{% if gpt_access != "api" or "gpt" not in models.families %} hidden{% endif %}>
+      {%- if base_url %}GPT API address: <span class="mono break-all">{{ base_url }}</span>{% if base_url_env %} (change it with the <span class="mono">{{ base_url_env }}</span> setting on this computer){% endif %}.
+      {%- else %}GPT API address: {{ base_url_error }}{% endif -%}
+    </p>
+    <p class="hint">Subscription uses your plan through its app signed in on this computer. API reads the key from this computer's settings (<span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span>); the key is never shown or stored.</p>
+  </div>
 </div>
-{%- if models.differs %}
-<p class="text-body-sm text-amber font-medium">{{ differs_line }}</p>
-{%- elif not models.custom %}
-<p class="text-body-sm text-muted">The production profile, frozen in the plan.</p>
-{%- endif %}
-<div class="row gap-sm wrap">
-  <button class="btn btn--secondary btn--compact" type="submit" name="all_family" value="claude" formaction="{{ update_action }}" formnovalidate{{ fa }}>All Claude</button>
-  <button class="btn btn--secondary btn--compact" type="submit" name="all_family" value="gpt" formaction="{{ update_action }}" formnovalidate{{ fa }}>All GPT</button>
-  <button class="btn btn--secondary btn--compact" type="submit" name="action" value="update" formaction="{{ update_action }}" formnovalidate{{ fa }} data-model-update>Update models</button>
-</div>
+{%- endmacro %}
+
+{#- Delete confirmation. Open it with <button data-dialog-open="ID">. lines: what will be removed;
+    action: where the Delete button posts. -#}
+{% macro delete_dialog(id, title, lines, action) -%}
+<dialog class="dialog" id="{{ id }}" aria-labelledby="{{ id }}-title" aria-describedby="{{ id }}-desc">
+  <div class="dialog__head">
+    <h2 class="dialog__title" id="{{ id }}-title">{{ title }}</h2>
+  </div>
+  <form method="post" action="{{ action }}">
+    {{ csrf_field() }}
+    <div class="dialog__body" id="{{ id }}-desc">
+      {%- for line in lines %}
+      <p class="text-body-md">{{ line }}</p>
+      {%- endfor %}
+      <p class="text-body-md font-medium">This can't be undone.</p>
+    </div>
+    <div class="dialog__actions">
+      <button type="button" class="btn btn--secondary" data-dialog-close autofocus>Cancel</button>
+      <button type="submit" class="btn btn--danger">Delete</button>
+    </div>
+  </form>
+</dialog>
 {%- endmacro %}
 
 {#- Dialog shell on a native <dialog>. Open it with a button carrying

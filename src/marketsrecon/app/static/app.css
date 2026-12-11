@@ -138,6 +138,7 @@ input:focus, select:focus, textarea:focus {
 .text-primary { color: var(--primary); }
 .text-error { color: var(--error); }
 .text-amber { color: var(--review-amber); }
+.text-overweight { color: var(--overweight); }
 .font-medium { font-weight: 500; }
 .text-right { text-align: right; }
 .nowrap { white-space: nowrap; }
@@ -273,6 +274,10 @@ input:focus, select:focus, textarea:focus {
   border-color: transparent; cursor: not-allowed; text-decoration: none;
 }
 .btn--text:disabled { background: none; }
+.btn--danger { background: var(--error); color: var(--on-error); }
+.btn--danger:hover { background: var(--on-error-container); }
+.btn--text-danger { color: var(--error); }
+.btn--secondary.btn--text-danger:not(:disabled) { border-color: var(--error); }
 .link { color: var(--primary); }
 .link:hover { text-decoration: underline; }
 .disabled-reason { font-size: 12px; line-height: 16px; color: var(--on-surface-variant); }
@@ -499,6 +504,63 @@ input[type="checkbox"]:focus { border-radius: var(--radius-sm); }
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .document-text { max-width: 880px; font-size: 14px; line-height: 21px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* -------------------------------------------------------- clickable rows */
+
+/* A <tr class="row-link" data-href="URL" tabindex="0"> opens its item from anywhere in the row (app.js). */
+.table tbody tr.row-link { cursor: pointer; transition: background-color var(--motion-state); }
+.table tbody tr.row-link:hover { background: var(--surface-container-low); }
+.table tbody tr.row-link:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; box-shadow: none; border-radius: 0; }
+.table tbody tr.row-link.is-selected:hover { background: var(--primary-container); }
+
+/* ------------------------------------------------------------- info tips */
+
+/* A focusable icon that shows a small popover on hover, focus or tap. */
+.tip {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: var(--radius-full); color: var(--on-surface-variant); cursor: help;
+}
+.tip:hover, .tip:focus-visible { color: var(--primary); }
+.tip:focus-visible { box-shadow: var(--ring); border-radius: var(--radius-full); }
+.tip__pop {
+  display: none; position: absolute; z-index: 30; top: calc(100% + 6px); left: -8px; width: 320px; max-width: 80vw;
+  padding: var(--space-md); border: 1px solid var(--outline-variant); border-radius: var(--radius);
+  background: var(--surface); color: var(--on-surface); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+  font-size: 12px; line-height: 16px; font-weight: 400; white-space: normal; text-align: left; cursor: auto;
+  flex-direction: column; gap: var(--space-xs);
+}
+.tip:hover .tip__pop, .tip:focus .tip__pop, .tip:focus-within .tip__pop { display: flex; }
+.tip__line { display: block; }
+
+/* ----------------------------------------------------------- models table */
+
+/* No overflow clipping here, so a step's info tip can extend past the table. */
+.models__table { background: var(--surface); border: 1px solid var(--outline-variant); border-radius: var(--radius); }
+.models__table .table thead tr:first-child th:first-child { border-top-left-radius: var(--radius); }
+.models__table .table thead tr:first-child th:last-child { border-top-right-radius: var(--radius); }
+.models__table .table th[scope="row"] { font-size: 13px; line-height: 18px; color: var(--on-surface); white-space: nowrap; }
+.models__table .select, .models__table .input { min-width: 140px; }
+.models__table td:nth-child(3) { min-width: 220px; }
+
+/* Access: one left-aligned row per model family in use. */
+.access { align-items: flex-start; text-align: left; }
+.access-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--space-lg); }
+.access-row__label { min-width: 104px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--on-surface); }
+
+/* ------------------------------------------------------------------ home */
+
+.home-intro { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-lg); align-items: start; }
+.home-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-lg); }
+.home-steps__item { display: flex; align-items: flex-start; gap: var(--space-sm); }
+.home-steps__num {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex-shrink: 0;
+  border-radius: var(--radius-full); background: var(--primary-container); color: var(--on-primary-container);
+  font-size: 12px; line-height: 16px; font-weight: 600;
+}
+.home-setup { display: flex; flex-direction: column; gap: var(--space-sm); }
+@media (max-width: 900px) {
+  .home-intro, .home-steps { grid-template-columns: minmax(0, 1fr); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

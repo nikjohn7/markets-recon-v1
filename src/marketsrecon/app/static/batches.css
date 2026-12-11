@@ -1,4 +1,4 @@
-/* Batches home, new batch and group notes pages. Tokens come from app.css. */
+/* Home, new batch, Check your batch and group notes pages. Tokens come from app.css. */
 
 /* Home */
 .home-table td { white-space: normal; }
@@ -22,7 +22,12 @@
   padding: var(--space-lg); border-radius: var(--radius); background: var(--surface-container-low);
   border: 1px solid var(--outline-variant);
 }
-.setup-access { gap: var(--space-md); }
+.setup-finish { position: sticky; bottom: var(--space-lg); z-index: 5; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); }
+.dropzone__buttons { justify-content: center; }
+.dropzone__choose { cursor: pointer; }
+.dropzone input[type="file"].sr-only:focus-visible + label { box-shadow: var(--ring); }
+.csv-help { padding-top: var(--space-sm); color: var(--on-surface); }
+.csv-help__list { display: flex; flex-direction: column; gap: var(--space-xs); padding-left: var(--space-lg); list-style: disc; }
 .file-label { cursor: pointer; }
 input[type="file"].sr-only:focus-visible + label, input[type="file"].sr-only:focus + label { box-shadow: var(--ring); }
 .file-input { font-size: 13px; line-height: 18px; }
@@ -34,7 +39,7 @@ input[type="file"].sr-only:focus-visible + label, input[type="file"].sr-only:foc
   border: 1px solid var(--outline-variant); border-radius: var(--radius); font-size: 13px; line-height: 18px;
 }
 .issue__icon { display: inline-flex; flex-shrink: 0; }
-.issue--blocking .issue__icon, .issue--blocking .issue__prefix { color: var(--error); }
+.issue--fix .issue__icon, .issue--fix .issue__prefix { color: var(--error); }
 .issue--warning .issue__icon, .issue--warning .issue__prefix { color: var(--review-amber); }
 .issue__prefix { font-weight: 600; }
 .issue__more { margin: var(--space-xs) 0 0; padding-left: var(--space-lg); }

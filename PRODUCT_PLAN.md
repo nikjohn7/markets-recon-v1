@@ -26,10 +26,11 @@ hosting and ownership arrangement with the client before deployment.
 
 ## Inputs and results
 
-Start with Markdown and an optional paired PDF. Distinguish an absent optional
+Start with Markdown and an optional paired PDF, or a PDF on its own. The
+dashboard turns uploaded HTML pages into PDFs. Distinguish an absent optional
 PDF from a file reference that fails to resolve. Preserve physical PDF page
-provenance and clear source failures. Confirm whether URL ingestion, PDF-only
-documents, and companion grouping need app support at launch.
+provenance and clear source failures. Confirm whether URL ingestion needs app
+support at launch.
 
 A batch publishes one validated `<batch>/reconciled/results.json`. It owns the
 machine's final calls, confidence, review status, evidence, and lineage. The
@@ -82,7 +83,11 @@ reviewed result and regenerate or withhold summaries after material changes.
 7. [Model choice per step](tasks/07-model-choice.md). Let the operator choose
    each step's model family and model, with the production profile as the
    default, so a client with one provider can run every step on it.
-8. Packaging. Validate a packaged deployment, data access, retention, and
+8. [Simple dashboard](tasks/08-simple-dashboard.md). Let a finance user
+   who does not use a terminal upload one CSV with its files, choose models
+   in plain terms, start, and run large subscription batches in rounds,
+   with plain wording on every screen and delete for batches and summaries.
+9. Packaging. Validate a packaged deployment, data access, retention, and
    recovery in the agreed client environment.
 
 Each item's number is its task number. Its brief is added to `tasks/` when

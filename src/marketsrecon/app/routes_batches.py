@@ -1,29 +1,32 @@
-"""Home, new batch, draft setup, group notes and Build plan.
+"""Home, new batch, draft setup, group notes, Review and start, and delete.
 
 Form fields (stable; tests drive them):
 
-    POST /batches                             name, files (repeatable file field)
-    POST /batches/{bid}/files                 files (repeatable file field)
+    POST /batches                             name (optional), files (repeatable: the CSV and its files,
+                                              a dropped folder's files, or one .zip)
+    POST /batches/{bid}/files                 files (repeatable, as above)
     POST /batches/{bid}/plan                  name, outputs, claude_access, gpt_access, return_to, and the
                                               model fields below (all optional; missing ones keep the saved
                                               draft choices)
-    POST /batches/{bid}/models                name, outputs, claude_access, gpt_access and the model fields
-                                              below; saves them, refreshes the model lists and returns to setup
+    POST /batches/{bid}/models                the same fields; saves them and returns to setup. The
+                                              Recommended settings, All Claude and All GPT buttons submit
+                                              here with `preset` when the page has no JavaScript.
+    POST /batches/{bid}/delete                delete the batch and its summaries
     POST /batches/{bid}/group-notes           notes (file) or notes_text (text); neither re-previews
                                               the stored notes
     POST /batches/{bid}/group-notes/approve   request_sha256
 
 `outputs` is "results_and_spreadsheets" or "results_only"; `claude_access`
-and `gpt_access` are "subscription" or "api". The model fields are
-`model_profile` ("production" or "custom"), `all_family` ("claude" or "gpt",
-from the All Claude and All GPT buttons), and per step stage `S`
-(`analyze`, `checker`, `arbiter`, `quote_visual`, `evidence`, `reconcile`,
-`grouper`): `family_S`, `model_S`, `effort_S` and `shown_family_S` (see
+and `gpt_access` are "subscription" or "api". The model fields are `preset`
+("recommended", "claude" or "gpt") and per step stage `S` (`analyze`,
+`checker`, `arbiter`, `quote_visual`, `evidence`, `reconcile`, `grouper`):
+`family_S`, `model_S`, `model_other_S`, `effort_S` and `shown_family_S` (see
 `model_choice`). Every POST also carries `csrf_token`.
 """
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -36,22 +39,30 @@ from marketsrecon import results as results_module
 from marketsrecon.api_transport import OPENAI_API_URL, OPENAI_BASE_URL_ENV
 from marketsrecon.batch_dispatch import read_calls
 from marketsrecon.batch_groups import GroupingRequest, read_grouping_request, verify_grouping
-from marketsrecon.batch_plan import BatchError, GroupBinding, build_units
+from marketsrecon.batch_plan import GroupBinding, build_units
 from marketsrecon.batch_store import JobStore
-from marketsrecon.model_access import ModelAccessError, normalize_base_url
+from marketsrecon.model_access import ANTHROPIC_KEY_ENV, OPENAI_KEY_ENV, ModelAccessError, normalize_base_url
 
 from marketsrecon.app import model_choice, service, validation, worker
 from marketsrecon.app.errors import BUSY_DETAIL, BUSY_TITLE, AppError, classify, invalid
-from marketsrecon.app.storage import ACCESS_CHOICES, OUTPUT_CHOICES, DataDir, valid_batch_id
+from marketsrecon.app.storage import (
+    ACCESS_CHOICES, OUTPUT_CHOICES, DataDir, check_name, default_name, valid_batch_id,
+)
 from marketsrecon.app.web import data, redirect, render
 
 router = APIRouter()
 
-SOURCE_FILE_SUFFIXES = frozenset({".csv", ".md", ".markdown", ".pdf"})
 MAX_NOTES_BYTES = 1024 * 1024
 GROUP_OPERATIONS = ("group_resolve",)
 BUSY_KINDS = frozenset({"busy", "batch_busy", "summary_running"})
-RESOLVE_REASON = "Resolve the group notes, or remove them, to build the plan."
+RESOLVE_REASON = "Group the documents from your notes, or remove the notes, to continue."
+RECENT_SUMMARIES = 5
+HOW_IT_WORKS = (
+    ("Upload", "Choose your CSV and all the files it lists, or one zip of them."),
+    ("Check", "Fix anything the check flags, and keep or change the models."),
+    ("Start", "Review the documents and press Start. Large batches can run in rounds."),
+    ("Results", "Read each view with its evidence, download the spreadsheets and write summaries."),
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -69,16 +80,32 @@ class HomeRow:
     label: str | None = None
     colour: str = "neutral"
     line: str | None = None
-    units: int | None = None
     documents: int | None = None
     progress: tuple[int, int] | None = None
     results: int | None = None
     needs_review: int | None = None
     failures: int | None = None
     summaries: str | None = None
-    job_id: str | None = None
     error: AppError | None = None
     busy: bool = False
+
+
+@dataclass(frozen=True)
+class SummaryRow:
+    bid: str
+    sid: str
+    batch_name: str
+    created_at: str | None
+    label: str
+    colour: str
+    href: str
+
+
+@dataclass(frozen=True)
+class SetupItem:
+    label: str
+    ready: bool
+    text: str
 
 
 _LAST_KNOWN: dict[str, HomeRow] = {}
@@ -105,14 +132,6 @@ def _result_counts(data_dir: DataDir, bid: str) -> tuple[int | None, int | None]
     return counts
 
 
-def _job_id(data_dir: DataDir, bid: str) -> str | None:
-    try:
-        state = JobStore(data_dir.job_dir(bid)).read_state(missing_ok=True)
-    except Exception:
-        return None
-    return state.job_id if state else None
-
-
 def _home_row(data_dir: DataDir, bid: str, record: dict) -> HomeRow:
     href = f"/batches/{bid}" if record.get("frozen_at") else f"/batches/{bid}/setup"
     row = HomeRow(bid, record.get("name", ""), record.get("created_at"), href)
@@ -126,38 +145,63 @@ def _home_row(data_dir: DataDir, bid: str, record: dict) -> HomeRow:
                 return HomeRow(**{**last.__dict__, "name": row.name, "href": href, "busy": True})
             row.busy = True
             return row
-        row.job_id = _job_id(data_dir, bid)
         row.kind = "old_plan" if error.kind == "old_plan" else "error"
         row.error = error
         return row
 
     row.label, row.colour = view.label, view.colour
-    if view.state == "draft":
+    if view.state == "draft" or view.label in ("Failed", "Interrupted", "Paused"):
         row.line = view.line
-    elif view.label in ("Failed", "Interrupted"):
-        row.line = view.line
-    if view.units:
-        row.units, row.documents = view.units, view.documents
-    has_run = view.state not in ("draft", "queued")
-    if has_run and view.units:
-        row.progress = (view.units_done, view.units)
+    if view.documents:
+        row.documents = view.documents
+    if view.state not in ("draft", "queued") and view.documents:
+        row.progress = (view.documents_done, view.documents)
         row.failures = view.failed_documents
     if view.outputs_ready:
         if "reconcile" in view.outputs:
             row.results, row.needs_review = _result_counts(data_dir, bid)
         count = len(record.get("summaries") or {})
-        row.summaries = "None" if count == 0 else f"{count} run" + ("s" if count != 1 else "")
+        row.summaries = "None" if count == 0 else str(count)
     _LAST_KNOWN[bid] = row
     return row
+
+
+def _recent_summaries(data_dir: DataDir, batches: list[tuple[str, dict]]) -> list[SummaryRow]:
+    entries = [(entry.get("created_at") or "", bid, sid, record) for bid, record in batches
+               for sid, entry in (record.get("summaries") or {}).items()]
+    rows = []
+    for created, bid, sid, record in sorted(entries, key=lambda item: item[:3], reverse=True)[:RECENT_SUMMARIES]:
+        try:
+            _, _, view = service.view_summary(data_dir, bid, sid)
+            label, colour = view.label, view.colour
+        except AppError:
+            label, colour = "Not available now", "neutral"
+        rows.append(SummaryRow(bid, sid, record.get("name", ""), created or None, label, colour,
+                               f"/batches/{bid}/summaries/{sid}"))
+    return rows
+
+
+def setup_check() -> list[SetupItem]:
+    """Which model access this computer is ready for: the subscription apps and the API keys."""
+    items = []
+    for family, binary, key in (("Claude", "claude", ANTHROPIC_KEY_ENV), ("GPT", "codex", OPENAI_KEY_ENV)):
+        found = shutil.which(binary) is not None
+        items.append(SetupItem(f"{family} subscription", found, "found" if found else "not found"))
+        present = bool((os.environ.get(key) or "").strip())
+        items.append(SetupItem(f"{family} API key", present, "set" if present else "missing"))
+    return items
 
 
 @router.get("/")
 def home(request: Request):
     data_dir = data(request)
-    rows = [_home_row(data_dir, bid, record) for bid, record in data_dir.batches()]
+    batches = data_dir.batches()
+    rows = [_home_row(data_dir, bid, record) for bid, record in batches]
     busy_rows = [row for row in rows if row.busy]
     return render(request, "home.html", {
         "rows": rows, "busy_rows": busy_rows, "busy_title": BUSY_TITLE, "busy_detail": BUSY_DETAIL,
+        "summaries": _recent_summaries(data_dir, batches), "setup": setup_check(), "steps": HOW_IT_WORKS,
+        "deleted": request.query_params.get("deleted") == "1",
     })
 
 
@@ -166,35 +210,23 @@ def home(request: Request):
 # --------------------------------------------------------------------------- #
 
 
-def _file_name(upload: UploadFile) -> str:
-    return PurePosixPath((upload.filename or "").replace(validation.BACKSLASH, "/")).name
-
-
 def _uploads(form, field_name: str = "files") -> list[UploadFile]:
     return [item for item in form.getlist(field_name) if isinstance(item, UploadFile) and item.filename]
 
 
-def _check_uploads(uploads: list[UploadFile]) -> list[tuple[str, UploadFile]]:
-    """(file name, upload) pairs; refuses other file types, hidden names and more than one CSV."""
-    pairs, refused = [], []
-    for upload in uploads:
-        name = _file_name(upload)
-        if not name or name.startswith(".") or "\x00" in name or len(name) > 255 \
-                or PurePosixPath(name).suffix.lower() not in SOURCE_FILE_SUFFIXES:
-            refused.append(name or "(no name)")
-        else:
-            pairs.append((name, upload))
-    if refused:
-        raise invalid(f"These files cannot be uploaded: {', '.join(refused)}. "
-                      "Use one source CSV (.csv) and Markdown (.md, .markdown) and PDF (.pdf) files.",
-                      "Upload refused.")
-    if sum(PurePosixPath(name).suffix.lower() == ".csv" for name, _ in pairs) > 1:
-        raise invalid("A batch has one source CSV. Upload one .csv file.", "Upload refused.")
-    return pairs
+def _expand(uploads: list[UploadFile]) -> tuple[list[tuple[str, object]], list[str]]:
+    return validation.expand_uploads([(upload.filename or "", upload.file) for upload in uploads])
 
 
-def _store(data_dir: DataDir, bid: str, pairs: list[tuple[str, UploadFile]]) -> None:
-    validation.store_files(data_dir, bid, [(name, upload.file) for name, upload in pairs])
+def _store(data_dir: DataDir, bid: str, files: list[tuple[str, object]], skipped: list[str]) -> None:
+    validation.store_files(data_dir, bid, files)
+    csv_name = next((name for name, _ in files if PurePosixPath(name).suffix.lower() == ".csv"), None)
+    with data_dir.edit_batch(bid) as entry:
+        entry["skipped_files"] = skipped
+        if csv_name:
+            entry["csv_name"] = csv_name
+            if entry.get("name_auto"):
+                entry["name"] = default_name(csv_name)
     _refresh_grouping(data_dir, bid)
 
 
@@ -210,7 +242,7 @@ def _refresh_grouping(data_dir: DataDir, bid: str) -> None:
 
 def _sync_grouping(data_dir: DataDir, bid: str) -> None:
     """After a model change, preview the stored notes again when the request names another
-    group resolution model, so the operator approves the request with the chosen model."""
+    grouping model, so the user groups the documents again with the chosen model."""
     if not data_dir.group_notes_path(bid).is_file():
         return
     try:
@@ -247,16 +279,20 @@ async def create_batch(request: Request):
     data_dir = data(request)
     form = await request.form()
     name = form.get("name")
-    name = name if isinstance(name, str) else ""
+    name = name.strip() if isinstance(name, str) else ""
     uploads = _uploads(form)
     try:
         try:
-            pairs = _check_uploads(uploads)
-            bid = data_dir.create_batch(name)
+            files, skipped = _expand(uploads)
+            if not files:
+                raise invalid("Choose your CSV and its files, a folder, or a zip file.", "Upload refused.")
+            csv_name = next((item for item, _ in files if PurePosixPath(item).suffix.lower() == ".csv"), None)
+            given = bool(name)
+            bid = data_dir.create_batch(check_name(name) if given else default_name(csv_name), name_auto=not given)
         except AppError as error:
             return render(request, "new_batch.html", {"name": name, "error": error}, status_code=error.status_code)
         try:
-            await run_in_threadpool(_store, data_dir, bid, pairs)
+            await run_in_threadpool(_store, data_dir, bid, files, skipped)
         except Exception as exc:
             error = classify(exc)
             return render(request, "batch_setup.html", _setup_context(data_dir, bid, error=error),
@@ -391,10 +427,15 @@ def _gpt_base_url() -> tuple[str | None, str | None]:
 def _plan_reason(report: validation.Report, grouping: Grouping) -> str | None:
     if report.blocking_count:
         count = report.blocking_count
-        return f"Fix {count} blocking issue{'s' if count != 1 else ''} to build the plan."
+        return f"Fix {count} problem{'s' if count != 1 else ''} above to continue."
     if grouping.blocks_plan:
         return RESOLVE_REASON
     return None
+
+
+def _modes(record: dict) -> dict:
+    access = record.get("model_access") or {}
+    return {"claude": access.get("claude", "subscription"), "gpt": access.get("gpt", "subscription")}
 
 
 def _setup_context(data_dir: DataDir, bid: str, *, error: AppError | None = None) -> dict:
@@ -402,9 +443,7 @@ def _setup_context(data_dir: DataDir, bid: str, *, error: AppError | None = None
     report = validation.report_for(data_dir, bid)
     grouping = grouping_state(data_dir, bid, record)
     base_url, base_url_error = _gpt_base_url()
-    access = record.get("model_access") or {}
-    modes = {"claude": access.get("claude", "subscription"), "gpt": access.get("gpt", "subscription")}
-    models = model_choice.batch_models(record)
+    modes = _modes(record)
     stages = model_choice.BATCH_STEPS + ((model_choice.GROUPER,) if grouping.state != "none" else ())
     return {
         "bid": bid, "record": record, "report": report, "grouping": grouping,
@@ -413,8 +452,8 @@ def _setup_context(data_dir: DataDir, bid: str, *, error: AppError | None = None
         "base_url": base_url, "base_url_error": base_url_error, "base_url_env": OPENAI_BASE_URL_ENV,
         "plan_reason": _plan_reason(report, grouping), "error": error,
         "grouping_line": model_choice.grouping_line(model_choice.effective_grouper(record)),
-        "models": model_choice.model_choice(models["profile"], models["steps"], stages, modes),
-        "differs_line": model_choice.DIFFERS,
+        "models": model_choice.model_choice(model_choice.batch_models(record)["steps"], stages, modes),
+        "differs_line": model_choice.DIFFERS, "skipped": record.get("skipped_files") or [],
     }
 
 
@@ -440,13 +479,13 @@ async def upload_files(request: Request, bid: str):
     uploads = _uploads(form)
     try:
         if _draft(data_dir, bid) is None:
-            error = invalid("The plan is frozen. Files cannot change; create a new batch.", "Upload refused.")
+            error = invalid("This batch has started, so its files can't change. Start a new batch.", "Upload refused.")
             return render(request, "error.html", {"error": error}, status_code=error.status_code)
         try:
-            pairs = _check_uploads(uploads)
-            if not pairs:
-                raise invalid("Choose at least one file to upload.", "Upload refused.")
-            await run_in_threadpool(_store, data_dir, bid, pairs)
+            files, skipped = _expand(uploads)
+            if not files:
+                raise invalid("Choose at least one CSV, Markdown, PDF, HTML or zip file.", "Upload refused.")
+            await run_in_threadpool(_store, data_dir, bid, files, skipped)
         except Exception as exc:
             error = classify(exc)
             return render(request, "batch_setup.html", _setup_context(data_dir, bid, error=error),
@@ -465,42 +504,32 @@ def _choice(form, key: str, allowed, current: str, message: str) -> str:
     return value
 
 
-def _save_choices(data_dir: DataDir, bid: str, form, *, refresh: bool = False) -> None:
-    """Save the name, outputs, model access and model choices; `refresh` resets models that no longer
-    suit their family's access mode (Update models)."""
+def _save_choices(data_dir: DataDir, bid: str, form) -> None:
+    """Save the name, outputs, model access and model choices (a preset sets every step)."""
     record = data_dir.batch(bid)
-    access = record.get("model_access") or {}
+    modes = _modes(record)
     outputs = _choice(form, "outputs", OUTPUT_CHOICES, record.get("outputs", "results_and_spreadsheets"),
                       "Choose Results and spreadsheets or Results only.")
-    claude = _choice(form, "claude_access", ACCESS_CHOICES, access.get("claude", "subscription"),
-                     "Model access must be Subscription or API.")
-    gpt = _choice(form, "gpt_access", ACCESS_CHOICES, access.get("gpt", "subscription"),
-                  "Model access must be Subscription or API.")
-    name = form.get("name")
-    if isinstance(name, str) and name.strip():
-        name = name.strip()
-        if len(name) > 200 or any(ord(char) < 32 for char in name):
-            raise invalid("Enter a batch name of up to 200 characters.")
-    else:
-        name = record.get("name", "")
-    saved = model_choice.batch_models(record)
-    profile = model_choice.read_profile(form, saved["profile"])
-    steps = dict(saved["steps"])
-    if profile == model_choice.CUSTOM:
-        steps.update(model_choice.read_steps(
-            form, model_choice.BATCH_STEPS + (model_choice.GROUPER,), saved["steps"],
-            {"claude": claude, "gpt": gpt}, refresh=refresh))
+    claude = _choice(form, "claude_access", ACCESS_CHOICES, modes["claude"], "Choose Subscription or API.")
+    gpt = _choice(form, "gpt_access", ACCESS_CHOICES, modes["gpt"], "Choose Subscription or API.")
+    name, name_auto = record.get("name", ""), bool(record.get("name_auto"))
+    submitted = form.get("name")
+    if isinstance(submitted, str) and submitted.strip() and submitted.strip() != name:
+        name, name_auto = check_name(submitted), False
+    saved = model_choice.batch_models(record)["steps"]
+    steps = model_choice.read_steps(form, model_choice.BATCH_STEPS + (model_choice.GROUPER,), saved,
+                                    {"claude": claude, "gpt": gpt})
     with data_dir.edit_batch(bid) as entry:
-        entry["name"] = name
+        entry["name"], entry["name_auto"] = name, name_auto
         entry["outputs"] = outputs
         entry["model_access"] = {"claude": claude, "gpt": gpt}
-        entry["models"] = {"profile": profile, "steps": steps}
+        entry["models"] = {"steps": steps}
 
 
-def _plan_refusal(error: AppError) -> AppError:
-    """A Build plan refusal: errors carry the service text under the title "Build plan refused."."""
+def _start_refusal(error: AppError) -> AppError:
+    """A refusal to set up the batch: errors carry the service text under the title "Can't continue yet."."""
     if error.banner == "error":
-        return AppError(error.kind, "Build plan refused.", error.message or error.title, error.status_code)
+        return AppError(error.kind, "Can't continue yet.", error.message or error.title, error.status_code)
     return error
 
 
@@ -513,7 +542,7 @@ async def build_plan(request: Request, bid: str):
     to_notes = form.get("return_to") == "group-notes"
 
     def refuse(error: AppError):
-        error = _plan_refusal(error)
+        error = _start_refusal(error)
         if to_notes:
             return render(request, "batch_group_notes.html", _notes_context(data_dir, bid, error=error),
                           status_code=error.status_code)
@@ -526,7 +555,7 @@ async def build_plan(request: Request, bid: str):
         report = await run_in_threadpool(validation.report_for, data_dir, bid)
         reason = _plan_reason(report, grouping_state(data_dir, bid, data_dir.batch(bid)))
         if reason:
-            raise invalid(reason, "Build plan refused.")
+            raise invalid(reason, "Can't continue yet.")
         await run_in_threadpool(service.plan_batch, data_dir, bid)
     except Exception as exc:
         return refuse(classify(exc))
@@ -535,19 +564,37 @@ async def build_plan(request: Request, bid: str):
 
 @router.post("/batches/{bid}/models")
 async def update_models(request: Request, bid: str):
-    """Save the setup choices and return to setup, so each step lists its family's models."""
+    """Save the setup choices and return to the models table (the buttons' path without JavaScript)."""
     data_dir = data(request)
     form = await request.form()
     if _draft(data_dir, bid) is None:
         return redirect(f"/batches/{bid}")
     try:
-        _save_choices(data_dir, bid, form, refresh=True)
+        _save_choices(data_dir, bid, form)
         await run_in_threadpool(_sync_grouping, data_dir, bid)
     except Exception as exc:
         error = classify(exc)
         return render(request, "batch_setup.html", _setup_context(data_dir, bid, error=error),
                       status_code=error.status_code)
     return redirect(f"/batches/{bid}/setup#models")
+
+
+@router.post("/batches/{bid}/delete")
+async def delete_batch(request: Request, bid: str):
+    """Delete the batch, its files, results and summaries, then return home."""
+    data_dir = data(request)
+    await request.form()
+    try:
+        await run_in_threadpool(service.delete_batch, data_dir, valid_batch_id(bid))
+    except AppError as error:
+        if error.kind == "not_found":
+            raise
+        if data_dir.batch(bid).get("frozen_at"):
+            from marketsrecon.app.routes_overview import render_overview
+            return render_overview(request, bid, error=error)
+        return render(request, "batch_setup.html", _setup_context(data_dir, bid, error=error),
+                      status_code=error.status_code)
+    return redirect("/?deleted=1")
 
 
 # --------------------------------------------------------------------------- #

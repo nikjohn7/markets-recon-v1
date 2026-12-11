@@ -57,4 +57,4 @@ def test_mismatched_models_are_rejected_and_dropdowns_list_only_their_family(tmp
     assert setup.status_code == 200
     assert _options(setup.text, "model_checker") == list(CODEX_MODELS)
     assert _options(setup.text, "model_arbiter") == list(CLAUDE_MODELS)
-    assert "Differs from the production profile; results may differ from earlier batches." in setup.text
+    assert "Differs from the recommended settings; results may differ from earlier batches." in setup.text

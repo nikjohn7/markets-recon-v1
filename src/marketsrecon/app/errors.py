@@ -26,18 +26,18 @@ BANNERS = {
     "service": "error",
 }
 
-BUSY_TITLE = "Another process is using this batch."
-BUSY_DETAIL = "Try again when it finishes."
-SUMMARY_RUNNING_TITLE = "A summary run is in progress."
-SUMMARY_RUNNING_DETAIL = "The batch cannot resume until it ends."
+BUSY_TITLE = "This batch is busy right now."
+BUSY_DETAIL = "Try again in a moment, or when the current run finishes."
+SUMMARY_RUNNING_TITLE = "A summary is being written."
+SUMMARY_RUNNING_DETAIL = "The batch can't resume until it finishes."
 BATCH_BUSY_TITLE = "The batch is busy."
-BATCH_BUSY_DETAIL = "Summary plans and runs wait until it is free."
-OLD_PLAN_TITLE = "This plan was made by an older version."
-OLD_PLAN_DETAIL = "Build a new plan."
-STALE_SUMMARY_TITLE = "Summary plan is stale."
-STALE_SUMMARY_DETAIL = "Batch results changed; plan a new summary."
-REFUSED_TITLE = "Refused before any model call."
-KEYS_NOTE = "Keys are read from the server's environment. They are never shown or stored."
+BATCH_BUSY_DETAIL = "Summaries wait until it is free."
+OLD_PLAN_TITLE = "This batch was set up by an older version of the app."
+OLD_PLAN_DETAIL = "Start a new batch."
+STALE_SUMMARY_TITLE = "This summary is out of date."
+STALE_SUMMARY_DETAIL = "The batch results changed; start a new summary."
+REFUSED_TITLE = "Nothing was sent to the models."
+KEYS_NOTE = "Keys are read from this computer's settings. They are never shown or stored."
 
 
 class AppError(Exception):
@@ -95,7 +95,7 @@ def classify(exc: BaseException) -> AppError:
     if "OPENAI_BASE_URL differs from the plan's frozen GPT base URL" in text:
         return AppError("base_url_changed", REFUSED_TITLE, text, 409)
     if "call limit exhausted" in text:
-        return AppError("call_limit", "Call limit reached.", text, 409)
+        return AppError("call_limit", "The safety cap on model requests was reached.", text, 409)
     if isinstance(exc, (BatchError, OSError, ValueError)):
         return AppError("service", "Request refused.", text, 409)
     return AppError("service", "Request failed.", text or type(exc).__name__, 500)

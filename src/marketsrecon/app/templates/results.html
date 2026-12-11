@@ -3,7 +3,7 @@
 {% extends "batch_base.html" %}
 {% block title %}Results · {{ view.name }} — Markets Recon{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/results.css">{% endblock %}
-{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>{% endif %}{% endblock %}
+{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Write summaries</a>{% endif %}{% endblock %}
 {% block state_line %}{{ header_line or "" }}{% endblock %}
 
 {%- macro hidden_state(state) -%}
@@ -19,8 +19,8 @@
   {%- if error %}{{ ui.error_banner(error) }}{% endif %}
 
   {%- if not ready and not error %}
-  {{ ui.banner("info", "Results appear after reconciliation.",
-               (view.units_done | count) ~ " of " ~ (view.units | count) ~ " units done." if view.units else None) }}
+  {{ ui.banner("info", "Results appear once every document is read and the results are combined.",
+               (view.documents_done | count) ~ " of " ~ (view.documents | count) ~ " documents done." if view.documents else None) }}
   {%- endif %}
 
   <div class="row row--between gap-md results-toolbar">
@@ -101,7 +101,8 @@
     <input id="results-search" name="q" type="search" class="search" placeholder="Search" value="{{ query.q }}" maxlength="200">
   </form>
 
-  {#- Firm buttons submit this form, so opening a result keeps the filters, search, sort and page. -#}
+  {#- Firm buttons submit this form, so opening a result keeps the filters, search, sort and page.
+      Each row also opens its result from anywhere in the row (data-href, the same URL). -#}
   <form id="open-result" method="get" action="/batches/{{ bid }}/results" hidden>{{ hidden_state(query.state()) }}</form>
 
   <div class="{{ 'split' if panel else '' }}">
@@ -137,7 +138,7 @@
             <tbody>
               {%- for row in page.rows %}
               {%- set selected = panel and panel.result_id == row.result_id %}
-              <tr{% if selected %} class="is-selected"{% endif %}>
+              <tr class="row-link{% if selected %} is-selected{% endif %}" data-href="{{ results_href(query.state(result=row.result_id)) }}" tabindex="0">
                 <td>
                   <button type="submit" form="open-result" name="result" value="{{ row.result_id }}" class="row-button" aria-controls="result-panel" aria-expanded="{{ 'true' if selected else 'false' }}">{{ row.firm }}<span class="sr-only">, {{ row.sub_asset_class }}: show details</span></button>
                 </td>

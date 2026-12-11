@@ -35,7 +35,7 @@ def test_operator_runs_a_batch_from_upload_to_spreadsheet_download(tmp_path):
 
         setup = client.get(f"/batches/{bid}/setup")
         assert setup.status_code == 200
-        assert "Blocking:" not in setup.text and "Build plan" in setup.text
+        assert "Must fix:" not in setup.text and "Review and start" in setup.text
 
         planned = client.post(f"/batches/{bid}/plan", data={
             "csrf_token": token, "outputs": "results_and_spreadsheets",
@@ -43,7 +43,7 @@ def test_operator_runs_a_batch_from_upload_to_spreadsheet_download(tmp_path):
         }, follow_redirects=False)
         assert planned.status_code == 303, planned.text
         overview = client.get(f"/batches/{bid}")
-        assert "Awaiting approval" in overview.text and "Approve and start" in overview.text
+        assert "Ready to start" in overview.text and "Review and start" in overview.text
         frozen = service.frozen_plan(DataDir(data_dir), bid)
         assert frozen.sha256 in overview.text
 

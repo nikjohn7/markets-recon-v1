@@ -35,7 +35,7 @@ def test_stop_running_batch_then_resume_to_finished(tmp_path):
     try:
         page = client.get(f"/batches/{bid}")
         assert page.status_code == 200
-        assert "Awaiting approval" in page.text and "Approve and start" in page.text
+        assert "Ready to start" in page.text and "Run in rounds" in page.text
         assert frozen.sha256 in page.text
         token = page_token(page.text)
 
@@ -48,13 +48,13 @@ def test_stop_running_batch_then_resume_to_finished(tmp_path):
         def holding_a_call():
             data = _progress(client, bid)
             if data and data["state"] == "running" and data["calls_used"] >= 1 \
-                    and any(unit["step"] == "Analyze" for unit in data["units"]):
+                    and any(unit["step"] == "Find views" for unit in data["units"]):
                 return data
             return None
 
         running = wait_until(holding_a_call, timeout=60)
         assert running["call_limit"] == frozen.proposed_call_limit
-        assert f"of {running['units_total']} units done" in running["live_line"]
+        assert f"of {running['documents_total']} documents done" in running["live_line"]
         assert "Stop batch" in client.get(f"/batches/{bid}").text
 
         stopped = client.post(f"/batches/{bid}/stop", data={"csrf_token": token}, follow_redirects=False)
@@ -62,7 +62,7 @@ def test_stop_running_batch_then_resume_to_finished(tmp_path):
         wait_until(lambda: (_progress(client, bid) or {}).get("state") == "interrupted", timeout=60)
         page = client.get(f"/batches/{bid}").text
         assert "Interrupted" in page and "Stopped " in page
-        assert "Resume uses the existing approval." in page and "Resume batch" in page
+        assert "Resume picks up where the batch stopped. Finished documents are kept." in page and "Resume batch" in page
 
         gate.unlink()
         resumed = client.post(f"/batches/{bid}/resume", data={"csrf_token": token, "workers": "1"},
@@ -72,7 +72,7 @@ def test_stop_running_batch_then_resume_to_finished(tmp_path):
             _progress(client, bid)), timeout=90)
         assert finished["counts"]["done"] == finished["units_total"]
         page = client.get(f"/batches/{bid}").text
-        assert "Finished" in page and "results from" in page and "Plan summaries" in page
+        assert "Finished" in page and "results from" in page and "Write summaries" in page
         assert "over 2 runs" in page and "; resumed " in page
     finally:
         if gate.exists():

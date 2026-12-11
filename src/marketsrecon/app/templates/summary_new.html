@@ -1,9 +1,11 @@
-{#- Summary plan form.
-    Context: bid, view, state_line, form (outputs.PlanForm), error, rule, preview (outputs.PlanPreview|None),
-    batch_busy, existing (summary IDs), format_markdown, models (model_choice.ModelChoice), differs_line. -#}
+{#- Write summaries form: what to write, the Word report title, documents processed at the same time,
+    the models and, under Advanced, the safety cap. Start sets the summary up and starts it.
+    Context: bid, view, state_line, form (outputs.PlanForm), error, preview (outputs.PlanPreview|None),
+    choices (outputs.THROUGH_CHOICES), batch_busy, format_markdown, models (model_choice.ModelChoice),
+    differs_line. -#}
 {% extends "batch_base.html" %}
 {% import "_macros.html" as ui %}
-{% block title %}Plan summaries — {{ view.name }} — Markets Recon{% endblock %}
+{% block title %}Write summaries — {{ view.name }} — Markets Recon{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/outputs.css">{% endblock %}
 {% block state_line %}{{ state_line or "" }}{% endblock %}
 {% block batch_content %}
@@ -11,106 +13,70 @@
 {%- set allowed = view.outputs_ready and not batch_busy %}
 {%- if error %}{{ ui.error_banner(error, role="alert") }}{% endif %}
 {%- if batch_busy %}
-{{ ui.banner("info", "The batch is busy.", "Summary plans and runs wait until it is free.") }}
+{{ ui.banner("info", "The batch is running.", "Summaries can start once it stops.") }}
 {%- elif not view.outputs_ready %}
-{{ ui.banner("info", "Summaries need a finished batch.", "Plan summaries once the batch has finished and its results are ready. This batch is " ~ view.label ~ ".") }}
+{{ ui.banner("info", "Summaries need a finished batch.", "Write summaries once the batch has finished and its results are ready. This batch is " ~ view.label ~ ".") }}
 {%- endif %}
 <div class="summary-form-layout">
-  <form class="card stack stack--xl" method="post" action="/batches/{{ bid }}/summaries" aria-labelledby="plan-form-title" data-summary-form>
+  <form class="card stack stack--xl" id="summary-form" method="post" action="/batches/{{ bid }}/summaries" aria-labelledby="summary-form-title" data-summary-form>
     {{ ui.csrf_field() }}
     <div class="stack stack--xs">
-      <h2 class="text-headline-md" id="plan-form-title">Plan summaries</h2>
-      <p class="text-body-md text-muted">Summaries are written from this batch's reconciled results. Each summary run has its own plan, approval and call limit. The results stay available while summaries run.</p>
-    </div>
-    <div class="field">
-      <label class="label" for="summary-id">Summary ID</label>
-      <input class="input mono" id="summary-id" name="summary_id" type="text" required maxlength="63" autocomplete="off" spellcheck="false"
-             pattern="[a-z0-9][a-z0-9\-]{0,62}" value="{{ form.summary_id }}" aria-describedby="summary-id-help"
-             {%- if error and error.title == "Check the summary ID." %} aria-invalid="true"{% endif %}>
-      <p class="hint" id="summary-id-help">{{ rule }}</p>
-      {%- if existing %}
-      <p class="hint">Summary IDs in use: {% for sid in existing %}<span class="mono">{{ sid }}</span>{% if not loop.last %}, {% endif %}{% endfor %}.</p>
-      {%- endif %}
+      <h2 class="text-headline-md" id="summary-form-title">Write summaries</h2>
+      <p class="text-body-md text-muted">Summaries are written from this batch's checked results. The results stay available while summaries are written.</p>
     </div>
     <fieldset class="fieldset">
-      <legend class="legend legend--section">Run through</legend>
-      {%- set n_sources = preview.included if preview else None %}
-      {%- set n_firms = preview.firms if preview else None %}
-      {%- set choices = [
-        ("digests", "Source digests", (plural(n_sources, "source digest") ~ " (JSON). No firm pages or binder.") if preview else "Source digests (JSON). No firm pages or binder."),
-        ("firm-pages", "Firm pages", (plural(n_sources, "source digest") ~ ", then " ~ plural(n_firms, "firm page") ~ " (Markdown).") if preview else "Source digests, then firm pages (Markdown)."),
-        ("binder", "Word binder", (plural(n_sources, "source digest") ~ ", " ~ plural(n_firms, "firm page") ~ ", then 1 Word binder (.docx).") if preview else "Source digests, firm pages, then 1 Word binder (.docx)."),
-      ] %}
+      <legend class="legend legend--section">What to write</legend>
       {%- for value, label, desc in choices %}
       <label class="choice choice--block">
-        <input type="radio" name="through" value="{{ value }}" aria-describedby="through-{{ value }}-desc" data-through{% if form.through == value %} checked{% endif %}>
+        <input type="radio" name="through" value="{{ value }}" aria-describedby="through-{{ value }}-desc" data-through
+               {%- if preview and preview.limits[value] is defined %} data-limit="{{ preview.limits[value] | count }}"{% endif %}{% if form.through == value %} checked{% endif %}>
         <span class="stack"><span class="text-label-lg">{{ label }}</span><span class="hint" id="through-{{ value }}-desc">{{ desc }}</span></span>
       </label>
       {%- endfor %}
-      <p class="hint">Stages run in order. Each choice includes the stages before it.</p>
     </fieldset>
-    <fieldset class="fieldset" data-binder-options>
-      <legend class="legend legend--section">Word binder</legend>
-      <div class="field">
-        <label class="label" for="binder-title">Binder title</label>
-        <input class="input" id="binder-title" name="title" type="text" maxlength="200" value="{{ form.title }}" aria-describedby="binder-title-help"{% if form.through != "binder" %} disabled{% endif %}>
-      </div>
-      <p class="hint" id="binder-title-help">Optional. The binder formats Markdown (bullets, subheadings, code). Used only when Run through is Word binder; otherwise the title is turned off.</p>
-    </fieldset>
+    <div class="field">
+      <label class="label" for="report-title">Word report title</label>
+      <input class="input" id="report-title" name="title" type="text" maxlength="200" value="{{ form.title }}" aria-describedby="report-title-help"{% if form.through != "binder" %} disabled{% endif %}>
+      <p class="hint" id="report-title-help">Optional. Used only when you choose the Word report.</p>
+    </div>
+    <div class="field">
+      <label class="label" for="summary-workers">Documents processed at the same time</label>
+      <input class="input input--number" id="summary-workers" name="workers" type="number" min="1" max="32" step="1" required value="{{ form.workers }}" aria-describedby="summary-workers-help">
+      <p class="hint" id="summary-workers-help">More at the same time finishes sooner but uses your plan's limits faster. 3 suits most batches.</p>
+    </div>
     <fieldset class="fieldset stack stack--md" id="models">
       <legend class="legend legend--section">Models</legend>
-      <p class="hint">Keep the production profile, or choose a model family, model and effort for each step. Each step lists only its family's models for the chosen access. Firm pages apply when Run through includes them.</p>
-      {{ ui.model_steps(models, differs_line, "/batches/" ~ bid ~ "/summaries") }}
-      {%- if "claude" in models.families %}
-      <fieldset class="fieldset choice-row">
-        <legend class="legend">Claude</legend>
-        <label class="choice"><input type="radio" name="claude_access" value="subscription" data-model-auto{% if form.claude_access != "api" %} checked{% endif %}> Subscription</label>
-        <label class="choice"><input type="radio" name="claude_access" value="api" data-model-auto{% if form.claude_access == "api" %} checked{% endif %}> API</label>
-      </fieldset>
-      {%- endif %}
-      {%- if "gpt" in models.families %}
-      <fieldset class="fieldset choice-row">
-        <legend class="legend">GPT</legend>
-        <label class="choice"><input type="radio" name="gpt_access" value="subscription" data-model-auto{% if form.gpt_access != "api" %} checked{% endif %}> Subscription</label>
-        <label class="choice"><input type="radio" name="gpt_access" value="api" data-model-auto{% if form.gpt_access == "api" %} checked{% endif %}> API</label>
-      </fieldset>
-      {%- endif %}
-      <p class="hint">Access shows for each model family a step uses. API mode reads <span class="mono">ANTHROPIC_API_KEY</span> or <span class="mono">OPENAI_API_KEY</span> from the server's environment. Keys are never shown or stored.</p>
+      {{ ui.models_section(models, differs_line, "/batches/" ~ bid ~ "/summaries", claude_access=form.claude_access, gpt_access=form.gpt_access) }}
     </fieldset>
-    <p class="hint">Workers are chosen when you approve and start the run (default 3).</p>
+    <details class="details"{% if error and form.call_limit %} open{% endif %}>
+      <summary>{{ ui.icon("expand_more") }}<span>Advanced</span></summary>
+      <div class="field mt-sm">
+        <label class="label" for="summary-call-limit">Safety cap on model requests</label>
+        <input class="input" id="summary-call-limit" name="call_limit" type="text" inputmode="numeric" autocomplete="off" value="{{ form.call_limit }}" aria-describedby="summary-call-limit-help">
+        <p class="hint tabular" id="summary-call-limit-help">A safety cap on model requests. If something goes wrong, the run stops here instead of running up costs.
+          {%- if preview and preview.limits[form.through] is defined %} Leave it empty to use the recommended <span data-recommended-limit>{{ preview.limits[form.through] | count }}</span>.{% else %} Leave it empty to use the recommended cap.{% endif %}</p>
+      </div>
+    </details>
     <div class="row gap-md wrap">
-      <button type="submit" class="btn btn--primary"{% if not allowed %} disabled aria-describedby="build-reason"{% endif %}>Build summary plan</button>
+      <button type="submit" class="btn btn--primary"{% if not allowed %} disabled aria-describedby="start-reason"{% endif %}>Start summaries</button>
       {%- if not allowed %}
-      <p class="disabled-reason" id="build-reason">{{ "Available when the batch is free." if batch_busy else "Available when the batch has finished." }}</p>
-      {%- else %}
-      <p class="hint">Building the plan makes no model calls.</p>
+      <p class="disabled-reason" id="start-reason">{{ "Available when the batch is not running." if batch_busy else "Available when the batch has finished." }}</p>
       {%- endif %}
     </div>
   </form>
-  <aside class="stack stack--lg" aria-label="Sources and expected outputs">
+  <aside class="stack stack--lg" aria-label="Documents included">
     <div class="card card--tight stack stack--sm">
-      <h3 class="text-headline-sm">Sources</h3>
+      <h3 class="text-headline-sm">Documents</h3>
       {%- if preview %}
-      <p class="text-body-md">{{ preview.included | count }} of {{ plural(preview.total, "source") }} included.</p>
+      <p class="text-body-md">{{ preview.included | count }} of {{ plural(preview.total, "document") }} included, from {{ plural(preview.firms, "firm") }}.</p>
       {%- if preview.excluded %}
       <dl class="dl dl--stacked">
-        <dt>Excluded</dt>
-        <dd>{% for item in preview.excluded %}{{ item }}{% if not loop.last %}; {% endif %}{% endfor %}. No document: ingest failed.</dd>
+        <dt>Not included</dt>
+        <dd>{% for item in preview.excluded %}{{ item }}{% if not loop.last %}; {% endif %}{% endfor %}. These documents could not be read, so they have no results.</dd>
       </dl>
       {%- endif %}
       {%- else %}
       <p class="text-body-md text-muted">{{ DASH }}</p>
-      {%- endif %}
-    </div>
-    <div class="card card--tight stack stack--sm">
-      <h3 class="text-headline-sm">Expected outputs</h3>
-      <dl class="dl dl--wide tabular">
-        <dt>Source digests</dt><dd>{{ preview.included | count if preview else DASH }}</dd>
-        <dt>Firm pages</dt><dd>{{ preview.firms | count if preview else DASH }}</dd>
-        <dt>Word binder</dt><dd>1</dd>
-      </dl>
-      {%- if preview %}
-      <p class="hint">Proposed call limit: {{ preview.limits["digests"] | count }} (Source digests), {{ preview.limits["firm-pages"] | count }} (Firm pages or Word binder). The limit lets every digest and firm page run twice, with repairs.</p>
       {%- endif %}
     </div>
   </aside>

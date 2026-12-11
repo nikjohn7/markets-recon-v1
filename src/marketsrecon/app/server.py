@@ -2,21 +2,24 @@
 
 URL map (every router follows it; `bid` is a 12-hex batch ID, `sid` a summary ID):
 
-    GET  /                                        home (batches list)
+    GET  /                                        home: new batch, how it works, setup check, recent summaries, batches
     GET  /batches/new                             new batch form
-    POST /batches                                 create draft batch with name + uploaded files
-    GET  /batches/{bid}/setup                     draft: validation report, outputs, model access, group notes, Build plan
+    POST /batches                                 create a draft batch from one upload (CSV and files, folder or .zip)
+    GET  /batches/{bid}/setup                     draft: check, outputs, models and access, group notes, Review and start
     POST /batches/{bid}/files                     add or replace uploads (draft only)
+    POST /batches/{bid}/models                    save the draft's choices; preset buttons without JavaScript
+    POST /batches/{bid}/delete                    delete the batch and its summaries (refused while running)
     GET  /batches/{bid}/group-notes               group notes: preview, 1-call approval, resolved groups
     POST /batches/{bid}/group-notes               upload notes + preview grouping request
     POST /batches/{bid}/group-notes/approve       approve the 1-call grouping request and resolve it in the background
     POST /batches/{bid}/group-notes/remove        set the draft's notes and grouping records aside (nothing deleted)
-    POST /batches/{bid}/plan                      freeze the plan -> redirect to overview
+    POST /batches/{bid}/plan                      freeze the plan -> redirect to the Review and start overview
     GET  /batches/{bid}                           overview in every state (draft redirects to /setup)
     GET  /batches/{bid}/progress.json             polling data for the running overview
-    POST /batches/{bid}/approve                   write the approval from confirmed hash + limit, then start (workers)
+    POST /batches/{bid}/approve                   Start: write the approval for the plan hash and safety cap, then
+                                                  start (workers, optional rounds)
     POST /batches/{bid}/stop                      stop the batch
-    POST /batches/{bid}/resume                    resume (optionally with a higher approved limit, workers)
+    POST /batches/{bid}/resume                    resume or continue with the next round (optionally a higher cap)
     GET  /batches/{bid}/results                   results table (?result=<id> opens the evidence panel; filters, search, paging)
     GET  /batches/{bid}/results/{result_id}       evidence panel
     GET  /batches/{bid}/failures                  failures
@@ -24,10 +27,11 @@ URL map (every router follows it; `bid` is a 12-hex batch ID, `sid` a summary ID
     GET  /batches/{bid}/sources/{source_id}/document           frozen Markdown shown as text
     GET  /batches/{bid}/outputs                   outputs (exports + summary runs)
     GET  /batches/{bid}/downloads/{name}          results/failures spreadsheets and results.json
-    GET  /batches/{bid}/summaries                 summary plan form
-    POST /batches/{bid}/summaries                 freeze a summary plan
-    GET  /batches/{bid}/summaries/{sid}           summary plan / run page in every state
-    POST /batches/{bid}/summaries/{sid}/approve   approve + start
+    GET  /batches/{bid}/summaries                 summary form
+    POST /batches/{bid}/summaries                 freeze a summary plan with a generated ID, approve it and start it
+    GET  /batches/{bid}/summaries/{sid}           summary page in every state
+    POST /batches/{bid}/summaries/{sid}/approve   approve + start a summary that is ready to start
+    POST /batches/{bid}/summaries/{sid}/delete    delete one summary (refused while running)
     POST /batches/{bid}/summaries/{sid}/stop
     POST /batches/{bid}/summaries/{sid}/resume
     GET  /batches/{bid}/summaries/{sid}/progress.json

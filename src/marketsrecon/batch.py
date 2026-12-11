@@ -38,11 +38,15 @@ from marketsrecon.transport_inputs import AccessStop
 
 
 __all__ = (
-    "DEFAULT_WORKERS", "BatchAuthorization", "BatchStatus", "GroupingAuthorization", "GroupingRequest", "SourceStatus",
+    "DEFAULT_ROUND_SIZE", "DEFAULT_WORKERS", "ROUND_PAUSED", "BatchAuthorization", "BatchStatus", "GroupingAuthorization", "GroupingRequest", "SourceStatus",
     "SummaryAuthorization", "SummaryStatus",
     "plan", "plan_summary", "preview_grouping", "resolve_grouping", "resume", "resume_summary", "start",
-    "start_summary", "status", "summary_status",
+    "start_summary", "status", "summary_status", "unit_rounds",
 )
+
+# A job paused between rounds records this prefix, then "round N of M finished".
+ROUND_PAUSED = "Paused between rounds"
+DEFAULT_ROUND_SIZE = 36
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +120,30 @@ def _source_statuses(
     return tuple(source_statuses[source.source_id] for source in frozen.manifest.sources)
 
 
+def validate_round_size(round_size: int | None) -> None:
+    if round_size is not None and (type(round_size) is not int or round_size < 1):
+        raise BatchError("Documents per round must be a positive integer")
+
+
+def unit_rounds(frozen: BatchPlan, round_size: int) -> tuple[tuple[str, ...], ...]:
+    """The plan's unit IDs split into rounds of at most `round_size` documents, in manifest order.
+
+    A unit is never split, so a companion group larger than the round size
+    forms a round of its own.
+    """
+    validate_round_size(round_size)
+    rounds: list[list[str]] = []
+    documents = 0
+    for unit in frozen.units:
+        size = len(unit.source_ids)
+        if not rounds or documents + size > round_size:
+            rounds.append([])
+            documents = 0
+        rounds[-1].append(unit.unit_id)
+        documents += size
+    return tuple(tuple(item) for item in rounds)
+
+
 def _status(
     store: JobStore, state: JobState, frozen: BatchPlan | None, attempts: tuple[AttemptRecord, ...],
     verified: dict[str, UnitCheckpoint], publications: PublicationStatus | None, *, active: bool, calls_used: int,
@@ -183,9 +211,10 @@ def _recover_attempts(
 
 def _process(
     job_dir: str | Path, authorization: BatchAuthorization | None, *, runner: Runner | None, restarting: bool,
-    workers: int,
+    workers: int, round_size: int | None = None,
 ) -> BatchStatus:
     validate_workers(workers)
+    validate_round_size(round_size)
     store = JobStore(job_dir)
     # Summary runs read the batch's sealed records, so processing waits until none is running.
     with store.writer() as writer, batch_exclusive_guard(writer):
@@ -211,14 +240,28 @@ def _process(
         try:
             # Units run in manifest order, up to `workers` at once. Reconciliation
             # below reads every sealed unit in manifest order, whatever order they finished in.
+            selected, paused = None, None
+            if round_size is not None:
+                # One round: the earliest round with unfinished units; later rounds wait for resume.
+                rounds = unit_rounds(frozen, round_size)
+                number = next(index for index, ids in enumerate(rounds, 1) if set(ids) - set(verified)) \
+                    if len(verified) < len(frozen.units) else len(rounds)
+                selected = set(rounds[number - 1])
+                if number < len(rounds):
+                    paused = f"{ROUND_PAUSED}: round {number} of {len(rounds)} finished"
             pending = [
                 UnitItem(writer, frozen, unit, dispatch, workers=workers)
-                for unit in frozen.units if unit.unit_id not in verified
+                for unit in frozen.units if unit.unit_id not in verified and (selected is None or unit.unit_id in selected)
             ]
             run_items(writer, pending, workers=workers, runner=runner)
             _verify_plan(writer, frozen)
             calls = read_calls(writer, recover_outcomes=False)
             verified = verify_units(writer, frozen, writer.attempts(), calls)
+            if paused is not None and len(verified) < len(frozen.units):
+                # Stop as a resumable job; reconciliation and export wait for the last round.
+                state = writer.update_state(status="interrupted", error=paused)
+                return _status(writer, state, frozen, writer.attempts(), verified, publications, active=False,
+                               calls_used=len(calls))
             publications = publish(writer, frozen, verified, publications, dispatch=dispatch, runner=runner)
             if publications.completed_outputs != frozen.outputs:
                 raise BatchError("Publication did not complete every selected output")
@@ -247,23 +290,33 @@ def _process(
 
 def start(
     job_dir: str | Path, authorization: BatchAuthorization | None = None, *, runner: Runner | None = None,
-    workers: int = DEFAULT_WORKERS,
+    workers: int = DEFAULT_WORKERS, round_size: int | None = None,
 ) -> BatchStatus:
     """Run the queued plan with owner authorization and one exclusive writer.
 
     Up to `workers` units run at once in separate worker processes; one
     worker runs each unit in this process. The value is an execution
     setting recorded in each unit attempt, not part of the plan.
+
+    With `round_size`, only the first round of units runs: at most that
+    many documents, in manifest order (see `unit_rounds`). The job then
+    stops as interrupted with a `ROUND_PAUSED` message, and each resume with
+    a round size runs the next round. Reconciliation and export run once,
+    after the last round. Like `workers`, the round size is an execution
+    setting outside the plan.
     """
-    return _process(job_dir, authorization, runner=runner, restarting=False, workers=workers)
+    return _process(job_dir, authorization, runner=runner, restarting=False, workers=workers, round_size=round_size)
 
 
 def resume(
     job_dir: str | Path, authorization: BatchAuthorization | None = None, *, runner: Runner | None = None,
-    workers: int = DEFAULT_WORKERS,
+    workers: int = DEFAULT_WORKERS, round_size: int | None = None,
 ) -> BatchStatus:
     """Verify durable work and continue the frozen plan with owner authorization.
 
-    `workers` works as for `start` and may differ from the earlier run.
+    `workers` works as for `start` and may differ from the earlier run. With
+    `round_size`, the earliest round with unfinished units runs, then the job
+    pauses again unless that was the last round. Without it, every remaining
+    unit runs.
     """
-    return _process(job_dir, authorization, runner=runner, restarting=True, workers=workers)
+    return _process(job_dir, authorization, runner=runner, restarting=True, workers=workers, round_size=round_size)

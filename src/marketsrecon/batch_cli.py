@@ -85,6 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
     approval = argparse.ArgumentParser(add_help=False)
     approval.add_argument("--authorization", type=Path, help="owner authorization JSON file required for dispatch")
     workers = _workers_option()
+    rounds = argparse.ArgumentParser(add_help=False)
+    rounds.add_argument(
+        "--documents-per-round", type=_positive_int, default=None, metavar="N",
+        help="run one round of at most N documents, then pause; run resume with the same option for the next "
+        "round. Results are reconciled once, after the last round (default: no rounds)",
+    )
 
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser(
@@ -99,9 +105,9 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--group-notes", type=Path, required=True, help="UTF-8 companion group notes")
     resolve = grouping_commands.add_parser("resolve", parents=[job, approval], help="resolve the approved request")
     resolve.add_argument("--request-sha256", required=True, help="exact request hash from the grouping preview")
-    commands.add_parser("start", parents=[job, approval, workers], help="run an approved queued batch")
+    commands.add_parser("start", parents=[job, approval, workers, rounds], help="run an approved queued batch")
     commands.add_parser("status", parents=[job], help="inspect verified progress offline")
-    commands.add_parser("resume", parents=[job, approval, workers], help="continue an approved frozen batch")
+    commands.add_parser("resume", parents=[job, approval, workers, rounds], help="continue an approved frozen batch")
     _add_summary_commands(commands, job)
     return parser
 
@@ -197,7 +203,8 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
     else:
         authorization = batch.BatchAuthorization.load(args.authorization) if args.authorization else None
         operation = batch.start if args.command == "start" else batch.resume
-        progress = operation(args.job_dir, authorization, runner=runner, workers=args.workers)
+        progress = operation(args.job_dir, authorization, runner=runner, workers=args.workers,
+                             round_size=args.documents_per_round)
 
     return {
         "state": progress.state,
