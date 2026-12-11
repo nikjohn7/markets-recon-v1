@@ -45,7 +45,7 @@ and resume, and never repeats extraction. Its digests and firm pages use the sam
 ## Next / Open
 
 The [production defaults and model transport](tasks/03-production-defaults.md)
-brief is complete; its private engine parity check is pending for the owner.
+brief is complete, and its private engine parity check passed (24 passed, 0 failed).
 The [parallel processing units](tasks/04-parallel-units.md) brief is complete.
 Next is model access through either the subscription CLIs or a direct API,
 then the app worker and dashboard. Provider, deployment, and analyst workflow decisions
