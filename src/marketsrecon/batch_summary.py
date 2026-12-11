@@ -321,7 +321,7 @@ def start_summary(
 ) -> SummaryStatus:
     """Run a queued summary plan with owner authorization and one exclusive writer.
 
-    Run up to `workers` digests at once, then as many firm pages at a time
+    Run up to `workers` digests at once, then up to `workers` firm pages at a time
     if selected. One worker runs in this process. Higher counts use separate
     processes. Each digest and firm page attempt records the worker count
     outside the summary plan. The binder runs once if selected.

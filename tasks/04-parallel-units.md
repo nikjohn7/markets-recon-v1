@@ -147,3 +147,7 @@ worker.
   selections for PDFs of one to fourteen pages against the chunk bound.
   Four synthetic PDFs also exercised planning and ingest together. The
   nine-page example selected all five odd pages as separate chunks.
+- Verified the `start_summary` docstring against a synthetic run with five
+  sources from five firms and `workers=2`. The coordinator ran at most two
+  digests at once, then at most two firm pages at once. Both stages reached
+  that limit.
