@@ -196,7 +196,7 @@ def _verify_stages(store: JobStore, plan: SummaryPlan, batch: VerifiedBatch, *, 
     return _Verified(digests, pages, binder)
 
 
-def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
+def _inspect(store: SummaryStore, *, active: bool, usage: bool = True) -> SummaryStatus:
     state = store.read_state()
     plan = store.read_plan()
     attempts = store.attempts()
@@ -233,24 +233,26 @@ def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
         state = replace(state, status="interrupted", error="Summary run stopped before completion")
     return SummaryStatus(
         state, plan, attempts, stages, items, completed, outputs, binding_error, len(calls), limit, remaining,
-        latest_workers(attempts), build_usage_report(store, calls, plan, API_MODEL_STAGES),
+        latest_workers(attempts),
+        build_usage_report(store, calls, plan, API_MODEL_STAGES) if usage else UsageReport(),
     )
 
 
-def summary_status(job_dir: str | Path, summary_id: str) -> SummaryStatus:
+def summary_status(job_dir: str | Path, summary_id: str, *, usage: bool = True) -> SummaryStatus:
     """Inspect verified summary progress and call accounting offline, without dispatching.
 
     While another process holds the summary writer, status reads a snapshot
     without recovering anything. A run whose process crashed while it still
     held the writer reports as running until a writer can inspect it.
+    With `usage=False`, the status leaves its usage report empty.
     """
     store = SummaryStore(job_dir, summary_id)
     store.read_state()
     try:
         with store.writer() as writer:
-            return _inspect(writer, active=False)
+            return _inspect(writer, active=False, usage=usage)
     except JobBusy:
-        return _inspect(store, active=True)
+        return _inspect(store, active=True, usage=usage)
 
 
 def _recover_attempts(writer: SummaryWriter, sealed: set[str]) -> None:

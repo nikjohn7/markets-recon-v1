@@ -55,7 +55,7 @@ def _totals(entries: Sequence[Usage | None]) -> UsageTotals:
 
 def build_usage_report(
     store: JobStore, calls: tuple[CallRecord, ...], plan: BatchPlan | SummaryPlan | None,
-    record_stages: Mapping[str, str], *, locally_reused_items: int = 0,
+    record_stages: Mapping[str, str],
 ) -> UsageReport:
     """Group each outcome once by its recorded stage and frozen model route."""
     access = (plan.model_access if plan is not None else None) or ModelAccess()
@@ -96,5 +96,4 @@ def build_usage_report(
         by_provider=tuple(
             UsageGroup(provider, mode, _totals(items)) for (provider, mode), items in sorted(by_provider.items())
         ),
-        locally_reused_items=locally_reused_items,
     )

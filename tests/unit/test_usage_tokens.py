@@ -62,10 +62,21 @@ def test_usage_preserves_genuine_zero_and_leaves_invalid_counts_unknown():
     assert normalize_usage("codex", record["usage"], 0.03) == Usage(provider_reported_cost_usd=0.03)
     llm._record_usage(record, "codex", {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0},
                       {"prompt_tokens": 0, "prompt_tokens_details": {"cache_write_tokens": 0}})
-    assert normalize_usage("codex", record["usage"], 0) == Usage(
-        input_tokens=0, uncached_input_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
-        output_tokens=0, provider_reported_cost_usd=0,
-    )
+    # An all-zero API reply is also unknown; a reported cache write does not make it known.
+    assert record["usage"] is None and "unknown" in record["usage_reason"]
+    assert record["raw_provider_usage"]["prompt_tokens"] == 0
+    llm._record_usage(record, "codex", {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0},
+                      {"prompt_tokens": 0, "prompt_tokens_details": {"cache_write_tokens": 7}})
+    assert record["usage"] is None and "unknown" in record["usage_reason"]
+    # A valid write count alone does not hide invalid token counts or their reason.
+    for usage, raw in (
+        ({"input_tokens": -1}, {"prompt_tokens": -1, "prompt_tokens_details": {"cache_write_tokens": 7}}),
+        ({"input_tokens": -1, "cache_write_input_tokens": 7}, None),
+    ):
+        record = {}
+        llm._record_usage(record, "codex", usage, *(() if raw is None else (raw,)))
+        assert record["usage"] is None
+        assert record["usage_reason"] == "provider did not report valid token usage"
 
     assert normalize_usage("claude", {
         "input_tokens": True,

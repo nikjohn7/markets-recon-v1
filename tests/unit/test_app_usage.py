@@ -41,8 +41,8 @@ def test_batch_usage_shows_known_subtotals_and_unknowns(tmp_path, monkeypatch):
     )
     model = UsageGroup("openai_compatible", "api", totals, model="Example GPT <preview>")
     report = UsageReport(totals=totals, by_stage=(replace(model, stage="analyze"),), by_model=(model,),
-                         by_provider=(replace(model, model=None),), locally_reused_items=1)
-    monkeypatch.setattr(service, "batch_status", lambda *_: replace(status, usage=report))
+                         by_provider=(replace(model, model=None),))
+    monkeypatch.setattr(service, "batch_status", lambda *_, **__: replace(status, usage=report))
 
     base = f"/batches/{bid}"
     page = client.get(base)
@@ -54,7 +54,7 @@ def test_batch_usage_shows_known_subtotals_and_unknowns(tmp_path, monkeypatch):
         assert '<dt class="stat__label">Cache reuse</dt><dd class="text-headline-sm tabular">Unknown</dd>' in html
         assert "<dt>Uncached input tokens</dt><dd>Unknown</dd>" in html
         assert "<dt>Pending request reservations</dt><dd>1</dd>" in html
-        assert "<dt>Items reused locally</dt><dd>1</dd>" in html
+        assert "reused locally" not in html
         assert "Find views" in html and "OpenAI-compatible" in html and "API" in html
         assert "Example GPT &lt;preview&gt;" in html
         assert "Reported cost (USD)" in html and "&lt;$0.000001 (partial)" in html
@@ -79,8 +79,8 @@ def test_summary_usage_uses_only_its_own_report(tmp_path, monkeypatch):
                          reported_counts={"input_tokens": 1, "cache_read_tokens": 1, "output_tokens": 1})
     summary_usage = UsageReport(totals=totals, by_stage=(UsageGroup(
         "claude-cli", "subscription", totals, model="Example Claude", stage="digest"),))
-    monkeypatch.setattr(service, "batch_status", lambda *_: replace(batch_status, usage=batch_usage))
-    monkeypatch.setattr(service, "summary_status", lambda *_: replace(
+    monkeypatch.setattr(service, "batch_status", lambda *_, **__: replace(batch_status, usage=batch_usage))
+    monkeypatch.setattr(service, "summary_status", lambda *_, **__: replace(
         summary_status, state=replace(summary_status.state, status="running"), usage=summary_usage))
 
     base = f"/batches/{bid}"

@@ -12,11 +12,13 @@ from marketsrecon.batch_dispatch import (
     GroupingAuthorization,
     read_batch_authorization,
     read_calls,
+    verify_call_record,
 )
 from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import JobStore
-from marketsrecon.recording import RecordingContext
-from marketsrecon.status_records import dashboard_status
+from marketsrecon.recording import RecordingContext, index_entry
+from marketsrecon.status_records import dashboard_active, dashboard_status, read_status_file
+from marketsrecon.usage import UsageReport
 from marketsrecon.usage_report import build_usage_report
 from marketsrecon.usage_tokens import normalize_usage
 
@@ -306,3 +308,82 @@ def test_active_usage_verifies_saved_cache_writes_and_preserves_omissions(job, m
             writer.write_record("calls/000000000002.json", replace(older, usage={**older.usage, "input_tokens": 1}))
             with pytest.raises(DispatchError, match="differs from reservation"):
                 batch.status(store.root)
+
+
+def _cli_writes(command, prompt):
+    events = (
+        {"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10,
+                                             "cache_write_input_tokens": 8}},
+    )
+    return subprocess.CompletedProcess(command, 0, "\n".join(map(json.dumps, events)), "")
+
+
+def test_dashboard_metadata_is_returned_only_to_callers_that_opt_in(job):
+    store, manifest = job
+    with store.writer() as writer:
+        plan = _freeze(writer, manifest)
+        dispatch = BatchDispatch.for_batch(writer, plan, BatchAuthorization(plan.job_id, plan.sha256, 1))
+        attempt = _unit(writer, plan)
+        _submit(_context(writer, dispatch, attempt), plan.settings.analyze, _cli_writes)
+        writer.finish_attempt(attempt.attempt_id, "failed")
+    call, = read_calls(store)
+    full = verify_call_record(store, call)
+    name = call.expected_record_path.rsplit("/", 1)[-1]
+    with dashboard_status(store.root):
+        projected = verify_call_record(store, call, metadata=True)
+        # A caller that reads the response, such as group resolution, still gets the saved record.
+        assert verify_call_record(store, call) == full
+        assert "response_text" in full and "parsed_payload" in full
+    assert "response_text" not in projected and "parsed_payload" not in projected
+    assert index_entry(name, projected) == index_entry(name, full)
+    assert {key: projected[key] for key in ("input_file_hashes", "usage")} == {
+        key: full[key] for key in ("input_file_hashes", "usage")}
+
+
+def test_usage_recovers_historical_cache_writes_for_calls_status_did_not_verify(job, monkeypatch):
+    store, manifest = job
+    with store.writer() as writer:
+        plan = _freeze(writer, manifest)
+        dispatch = BatchDispatch.for_batch(writer, plan, BatchAuthorization(plan.job_id, plan.sha256, 1))
+        attempt = _unit(writer, plan)
+        # Simulate an older call with writes only in raw provider usage.
+        monkeypatch.setattr(llm, "with_cache_writes", lambda usage, raw: usage)
+        _submit(_context(writer, dispatch, attempt), plan.settings.analyze, _cli_writes)
+    monkeypatch.undo()
+    older, = read_calls(store)
+    assert older.engine == "codex" and "cache_write_tokens" not in older.usage
+    for dashboard in (False, True):
+        # A fresh store has verified nothing, as for an interrupted reconciliation.
+        fresh = JobStore(store.root)
+        with dashboard_status(fresh.root) if dashboard else monkeypatch.context():
+            totals = build_usage_report(fresh, read_calls(fresh), plan, batch_plan.API_MODEL_STAGES).totals
+        assert (totals.requests, totals.cache_write_tokens, totals.uncached_input_tokens) == (1, 8, 52)
+    assert read_calls(store) == (older,)
+    with store.writer():
+        assert batch.status(store.root, usage=False).usage == UsageReport()
+
+
+def test_listing_reads_do_not_evict_polled_batch_records(tmp_path):
+    record = tmp_path / "polled" / "attempt-1.json"
+    record.parent.mkdir()
+    record.write_text("{}", encoding="utf-8")
+    reads = []
+
+    def reader(path):
+        reads.append(path)
+        return "metadata"
+
+    with dashboard_status(tmp_path / "polled"):
+        read_status_file(record, reader)
+    for number in range(12):
+        with dashboard_status(tmp_path / f"listed-{number}", retain=False):
+            assert not dashboard_active()
+    with dashboard_status(tmp_path / "polled", retain=False):
+        assert read_status_file(record, reader) == "metadata"
+    for number in range(7):
+        with dashboard_status(tmp_path / f"polled-{number}"):
+            pass
+    with dashboard_status(tmp_path / "polled"):
+        assert read_status_file(record, reader) == "metadata"
+    assert reads == [record]

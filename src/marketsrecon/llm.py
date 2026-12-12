@@ -510,8 +510,9 @@ def _record_transport(record: dict[str, Any], transport: dict[str, Any]) -> None
 
 def _record_usage(record: dict[str, Any], engine: str, usage: Any, raw: Any = _UNSET) -> None:
     record["raw_provider_usage"] = _safe_provider_usage(usage if raw is _UNSET else raw)
-    if engine == "codex" and raw is _UNSET and isinstance(usage, dict) and usage and not any(usage.values()):
-        # Codex reports zeros when it did not measure the turn.
+    if engine == "codex" and isinstance(usage, dict) and usage and not any(usage.values()):
+        # Codex and some compatible gateways report zeros when they did not measure the turn.
+        # Return before cache writes so a reported write cannot make the usage known.
         record["usage"] = None
         record["usage_reason"] = "provider reported only zero token counts; usage is unknown"
         return
@@ -523,7 +524,13 @@ def _record_usage(record: dict[str, Any], engine: str, usage: Any, raw: Any = _U
 
 
 def with_cache_writes(usage: dict | None, raw: dict) -> dict | None:
-    """Retain GPT cache writes from a CLI turn or compatible API prompt details."""
+    """Retain GPT cache writes from a CLI turn or compatible API prompt details.
+
+    A write count alone does not make unknown usage known, so the reason for
+    missing token counts stays on the record.
+    """
+    if not usage:
+        return usage
     details = raw.get("prompt_tokens_details")
     writes = (details.get("cache_write_tokens") if isinstance(details, dict)
               else raw.get("cache_write_input_tokens"))
@@ -532,8 +539,8 @@ def with_cache_writes(usage: dict | None, raw: dict) -> dict | None:
         return usage
     if not _valid_reported_number(writes):
         # An invalid write count also makes the uncached remainder unknown.
-        return {**usage, "cache_write_tokens": None} if usage else None
-    return {**(usage or {"source": "provider_reported"}), "cache_write_tokens": writes}
+        return {**usage, "cache_write_tokens": None}
+    return {**usage, "cache_write_tokens": writes}
 
 
 def _attach_record_paths(exc: Exception, paths: list[Path]) -> None:

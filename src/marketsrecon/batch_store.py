@@ -159,7 +159,7 @@ class JobStore:
 
     @cached_property
     def historical_usage(self) -> dict[str, dict]:
-        """Optional details recovered during this inspection, keyed by verified record hash."""
+        """GPT usage checked against saved records in this inspection, keyed by verified record hash."""
         return {}
 
     def path(self, relative: str | Path) -> Path:

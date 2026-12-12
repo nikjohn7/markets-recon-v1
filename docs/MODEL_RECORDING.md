@@ -32,7 +32,7 @@ share a call ID and have increasing attempt numbers. Each file contains:
 | `started_at`, `ended_at`, `duration_seconds`, `attempt`, `status` | UTC timestamps, monotonic duration and attempt outcome. |
 | `raw_stdout`, `raw_stderr`, `exit_code`, `exception` | Original transport streams and process outcome, including partial streams on exceptions. |
 | `response_text`, `raw_response_json`, `parser`, `parsed_payload`, `parse_error`, `recording_error` | Unwrapped response, original domain JSON where available, parser identity and its JSON-normalized result or error. Recording errors are reported separately from parse errors. Unknown response fields remain in `raw_response_json` and the raw streams. |
-| `usage`, `usage_reason`, `raw_provider_usage`, `provider_reported_cost_usd` | Available provider-reported tokens, complete usage metadata and separately reported monetary cost. Missing usage is null with a reason. An explicitly reported zero is retained. |
+| `usage`, `usage_reason`, `raw_provider_usage`, `provider_reported_cost_usd` | Available provider-reported tokens, complete usage metadata and separately reported monetary cost. Missing usage is null with a reason. An explicitly reported zero is retained unless every GPT token count is zero. |
 | `estimated_api_equivalent_cost`, `actual_expenditure` | Null: neither estimate tables nor actual billing reconciliation are implemented here. CLI-reported cost does not establish subscription/API expenditure. |
 
 Statuses are `success`, `parse_error`, `parser_error`, `recording_error`, `engine_error`,
@@ -41,8 +41,10 @@ Claude JSON result envelopes and Codex JSONL events are unwrapped for the
 stage parser while their original stdout remains unchanged in the record.
 Non-finite provider token counts and costs are unknown; non-finite numbers in
 structured usage metadata become null. The original stdout preserves them.
-An all-zero Codex CLI turn is an unavailable measurement. Explicit API
-zeros are retained. An existing record with null usage stays unknown.
+A GPT report whose token counts are all zero is an unavailable measurement
+in both subscription and API modes. A cache-write count in an API reply's
+prompt details does not change that. An existing record with null usage
+stays unknown.
 
 `transport` records how each attempt was delivered: its `mode`
 (`subscription` or `api`), `provider` (`claude-cli`, `codex-cli`,
@@ -73,8 +75,7 @@ and the existing safety cap. `requests + pending_reservations` equals
 `calls_used`. A failure, retry or repair with its own outcome contributes
 its own measurements. Resuming retains earlier sequences. Batch usage includes
 group resolution and near-leaf reconciliation. Each summary has a separate
-ledger for digests and firm pages. `locally_reused_items` is reserved for
-explicit local reuse and currently stays zero.
+ledger for digests and firm pages.
 
 One request means a recorded runner attempt. It does not establish how
 many network calls reached a provider. Subscription tools can report one
@@ -101,12 +102,17 @@ counts outcomes without usable token data. `partial_requests` counts the
 other outcomes missing total input, cache reads or output. Optional
 reasoning, writes and cost have their own coverage.
 
-New calls record GPT cache writes in the compact ledger usage.
-Verification can recover that detail from older provider metadata without
-rewriting records. Dashboard status keeps model record metadata and digests
-for up to eight recent batches in memory, keyed by file identity, size and
-change times. It checks each ledger entry against its record and each receipt
-against its artifacts. Dispatch and resume still verify directly from disk.
+New calls record GPT cache writes in the compact ledger usage. For an
+older GPT outcome without that count, the usage report takes it from the
+saved record's provider metadata if the record matches its ledger entry.
+Neither the ledger nor the record is rewritten. Dashboard status keeps model
+record metadata and digests in memory for the eight batches whose pages
+were polled most recently, keyed by file identity, size and change times.
+The home page reuses that metadata without displacing it and builds no usage
+report. Status checks each ledger entry against its record and each receipt
+against its artifacts. Only those checks receive the retained metadata. Any
+other reader gets the full saved record. Dispatch and resume still verify
+directly from disk.
 
 ## Source artifacts, provenance and replay
 

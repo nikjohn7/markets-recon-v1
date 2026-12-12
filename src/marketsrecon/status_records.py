@@ -5,29 +5,51 @@ Retain compact metadata and digests, never prompts or responses.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import TypeVar
 
 from marketsrecon.batch_plan import file_sha256
 
 _T = TypeVar("_T")
 _dashboard = ContextVar("dashboard_records", default=None)
+_RETAINED_BATCHES = 8
+_retained: OrderedDict[Path, dict] = OrderedDict()
+_retained_lock = Lock()
 
 
-@lru_cache(maxsize=8)
-def _records(job_dir: Path) -> dict:
+def _records(job_dir: Path, *, retain: bool) -> dict | None:
     # Evict whole batches. A sequential scan of a large ledger would otherwise
     # evict its own entries on every poll. Summaries share the parent cache.
-    return {}
+    with _retained_lock:
+        records = _retained.get(job_dir)
+        if not retain:
+            # A listing reuses a polled batch without promoting it, and
+            # never displaces another batch's records.
+            return records
+        if records is None:
+            records = _retained[job_dir] = {}
+        _retained.move_to_end(job_dir)
+        while len(_retained) > _RETAINED_BATCHES:
+            _retained.popitem(last=False)
+        return records
 
 
 @contextmanager
-def dashboard_status(job_dir: Path):
-    token = _dashboard.set(_records(job_dir))
+def dashboard_status(job_dir: Path, *, retain: bool = True):
+    """Reuse record metadata for this batch.
+
+    With `retain=False`, an unretained batch reads its files directly.
+    """
+    records = _records(Path(job_dir), retain=retain)
+    if records is None:
+        yield
+        return
+    token = _dashboard.set(records)
     try:
         yield
     finally:

@@ -51,9 +51,9 @@ def test_usage_aggregates_reported_values_by_stage_route_and_model(tmp_path, mon
         _call(5, "analyze", analyze, status="reserved"),
     )
 
-    report = build_usage_report(store, calls, plan, API_MODEL_STAGES, locally_reused_items=2)
+    report = build_usage_report(store, calls, plan, API_MODEL_STAGES)
     totals = report.totals
-    assert (totals.requests, totals.pending_reservations, report.locally_reused_items) == (4, 1, 2)
+    assert (totals.requests, totals.pending_reservations) == (4, 1)
     assert (totals.input_tokens, totals.uncached_input_tokens) == (170, 115)
     assert (totals.cache_read_tokens, totals.cache_write_tokens) == (50, 5)
     assert (totals.output_tokens, totals.reasoning_tokens) == (16, 3)

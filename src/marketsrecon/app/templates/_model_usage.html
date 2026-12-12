@@ -72,7 +72,6 @@
         <dt>Requests with unknown token counts</dt><dd>{{ totals.unknown_requests | count }}</dd>
         <dt>Requests with partial token counts</dt><dd>{{ totals.partial_requests | count }}</dd>
         <dt>Pending request reservations</dt><dd>{{ totals.pending_reservations | count }}</dd>
-        <dt>Items reused locally</dt><dd>{{ report.locally_reused_items | count }}</dd>
       </dl>
       <p class="text-body-sm text-muted">Cache reuse is the share of input tokens read from cache. It is available when every recorded request reports both counts and total input is above zero. Request totals include failures, retries and repairs. Each subscription command counts once. Its report cannot reliably separate the initial cache read from later tool turns.</p>
       {{ breakdown(report.by_stage, "stage", "Usage by step") }}

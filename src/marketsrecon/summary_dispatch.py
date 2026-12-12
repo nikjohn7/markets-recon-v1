@@ -229,7 +229,7 @@ def read_summary_calls(store: SummaryStore, *, recover_outcomes: bool = True) ->
                 store, plan, call.authorization_sha256,
             )
         _check_call(plan, call, attempts[call.attempt_id], approvals[call.authorization_sha256])
-        raw = verify_call_record(store, call)
+        raw = verify_call_record(store, call, metadata=True)
         if recover_outcomes and call.status == "reserved" and raw is not None:
             call = _recorded_outcome(call, raw)
         calls.append(call)
@@ -260,7 +260,7 @@ def verify_attempt_calls(
     for call in selected:
         if call.status == "reserved":
             raise DispatchError(f"Summary call reservation {call.sequence} has no recorded outcome")
-        if verify_call_record(store, call) is None:
+        if verify_call_record(store, call, metadata=True) is None:
             raise DispatchError(f"Missing model record for summary call reservation {call.sequence}")
     directory = store.path(root / "model-records")
     saved = {

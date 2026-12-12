@@ -95,15 +95,19 @@ def _hex(value: object, digits: int) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-def batch_status(data: DataDir, bid: str) -> batch.BatchStatus | None:
-    """The service status of the batch; `None` for a draft without a job record."""
+def batch_status(data: DataDir, bid: str, *, listing: bool = False) -> batch.BatchStatus | None:
+    """The service status of the batch; `None` for a draft without a job record.
+
+    A `listing` read omits usage and keeps the record caches of batches
+    being polled.
+    """
     data.batch(bid)
     job_dir = data.job_dir(bid)
     if not (job_dir / "job.json").is_file():
         return None
     try:
-        with dashboard_status(job_dir):
-            return batch.status(job_dir)
+        with dashboard_status(job_dir, retain=not listing):
+            return batch.status(job_dir, usage=not listing)
     except Exception as exc:
         raise classify(exc) from exc
 
@@ -269,10 +273,12 @@ def batch_view(
     return BatchView("Finished", FINISHED, None, state.status, **counts)
 
 
-def view_batch(data: DataDir, bid: str) -> tuple[dict, batch.BatchStatus | None, BatchView]:
+def view_batch(
+    data: DataDir, bid: str, *, listing: bool = False,
+) -> tuple[dict, batch.BatchStatus | None, BatchView]:
     """Registry record, service status and display state of one batch in one call."""
     record = data.batch(bid)
-    status = batch_status(data, bid)
+    status = batch_status(data, bid, listing=listing)
     live = worker.live_run(data, bid)
     outcome = worker.latest_outcome(data, bid, operations=worker.BATCH_OPERATIONS)
     return record, status, batch_view(status, record, live, outcome)
@@ -561,13 +567,13 @@ def resolve_group_notes(data: DataDir, bid: str, request_sha256: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def summary_status(data: DataDir, bid: str, sid: str) -> batch.SummaryStatus:
-    """The service status of one summary plan."""
+def summary_status(data: DataDir, bid: str, sid: str, *, listing: bool = False) -> batch.SummaryStatus:
+    """The service status of one summary plan. A `listing` read is as for `batch_status`."""
     data.summary_record(bid, sid)
     try:
         job_dir = data.job_dir(bid)
-        with dashboard_status(job_dir):
-            return batch.summary_status(job_dir, sid)
+        with dashboard_status(job_dir, retain=not listing):
+            return batch.summary_status(job_dir, sid, usage=not listing)
     except Exception as exc:
         raise classify(exc) from exc
 
@@ -685,10 +691,12 @@ def summary_view(
     return SummaryView("Done", FINISHED, None, state.status, **common)
 
 
-def view_summary(data: DataDir, bid: str, sid: str) -> tuple[dict, batch.SummaryStatus, SummaryView]:
+def view_summary(
+    data: DataDir, bid: str, sid: str, *, listing: bool = False,
+) -> tuple[dict, batch.SummaryStatus, SummaryView]:
     """Registry record, service status and display state of one summary in one call."""
     record = data.batch(bid)
-    status = summary_status(data, bid, sid)
+    status = summary_status(data, bid, sid, listing=listing)
     live = worker.live_run(data, bid, sid)
     outcome = worker.latest_outcome(data, bid, sid)
     return record, status, summary_view(status, record, sid, live, outcome)

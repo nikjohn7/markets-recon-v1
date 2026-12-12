@@ -106,7 +106,7 @@ def _validate_attempt(
     record_dir = root / "model-records"
     entries = []
     for call in selected:
-        raw = verify_call_record(store, call)
+        raw = verify_call_record(store, call, metadata=True)
         if (raw is None or raw["run_id"] != attempt.attempt_id or raw["stage"] != DIGEST_STAGE
                 or raw["source_id"] != source_id or list(raw["upstream_lineage"]) != [document.document_version_id]
                 or call.record_dir != record_dir.as_posix()):

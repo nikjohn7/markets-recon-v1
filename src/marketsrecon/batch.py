@@ -153,7 +153,7 @@ def unit_rounds(frozen: BatchPlan, round_size: int) -> tuple[tuple[str, ...], ..
 def _status(
     store: JobStore, state: JobState, frozen: BatchPlan | None, attempts: tuple[AttemptRecord, ...],
     verified: dict[str, UnitCheckpoint], publications: PublicationStatus | None, *, active: bool,
-    calls: tuple[CallRecord, ...],
+    calls: tuple[CallRecord, ...], usage: bool = True,
 ) -> BatchStatus:
     authorization = read_batch_authorization(store)
     limit = authorization.call_limit if authorization is not None else None
@@ -172,14 +172,14 @@ def _status(
     finished = {item.attempt_id for item in attempts if item.status != "running"}
     for call in calls:
         if call.status != "reserved" and (call.scope == "grouping" or (active and call.attempt_id not in finished)):
-            verify_call_record(store, call)
+            verify_call_record(store, call, metadata=True)
     return BatchStatus(
         state, frozen, attempts, sources, outputs, len(calls), remaining, limit, latest_workers(attempts),
-        build_usage_report(store, calls, frozen, API_MODEL_STAGES),
+        build_usage_report(store, calls, frozen, API_MODEL_STAGES) if usage else UsageReport(),
     )
 
 
-def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
+def _inspect(store: JobStore, *, active: bool, usage: bool = True) -> BatchStatus:
     state = store.read_state()
     frozen = store.read_plan(missing_ok=True)
     attempts = store.attempts()
@@ -187,23 +187,26 @@ def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
     if frozen is None:
         if state.plan_sha256 is not None:
             raise BatchError("Job is missing its frozen plan")
-        return _status(store, state, None, attempts, {}, None, active=active, calls=calls)
+        return _status(store, state, None, attempts, {}, None, active=active, calls=calls, usage=usage)
     verified = verify_units(store, frozen, attempts, calls, active=active)
     publications = None
     if not active or len(verified) == len(frozen.units):
         publications = verify_publications(store, frozen, verified, calls)
-    return _status(store, state, frozen, attempts, verified, publications, active=active, calls=calls)
+    return _status(store, state, frozen, attempts, verified, publications, active=active, calls=calls, usage=usage)
 
 
-def status(job_dir: str | Path) -> BatchStatus:
-    """Inspect verified progress and call accounting without dispatching calls."""
+def status(job_dir: str | Path, *, usage: bool = True) -> BatchStatus:
+    """Inspect verified progress and call accounting without dispatching calls.
+
+    With `usage=False`, the status leaves its usage report empty.
+    """
     store = JobStore(job_dir)
     store.read_state()
     try:
         with store.writer() as writer:
-            return _inspect(writer, active=False)
+            return _inspect(writer, active=False, usage=usage)
     except JobBusy:
-        return _inspect(store, active=True)
+        return _inspect(store, active=True, usage=usage)
 
 
 def _verify_plan(store: JobStore, frozen: BatchPlan) -> None:

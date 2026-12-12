@@ -42,4 +42,3 @@ class UsageReport:
     by_stage: tuple[UsageGroup, ...] = ()
     by_model: tuple[UsageGroup, ...] = ()
     by_provider: tuple[UsageGroup, ...] = ()
-    locally_reused_items: int = 0
