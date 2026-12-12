@@ -282,6 +282,8 @@ def digest_source(
         input_files=input_files,
         upstream_lineage=(doc.document_version_id,),
         document_read=source.native_doc,
+        document_sha256=doc.source_sha256 if doc.source_type == "md" else (doc.pdf_sha256 or doc.source_sha256),
+        native_markdown=doc.source_type == "md",
     )
     result = llm.call_parsed(
         DIGEST_PROMPT,

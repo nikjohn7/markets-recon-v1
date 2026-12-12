@@ -55,11 +55,11 @@ ACCESS_REFUSED = "Model access refused"
 
 def choose_model_access(
     claude: str = model_access.SUBSCRIPTION, gpt: str = model_access.SUBSCRIPTION,
-    api_models: Mapping[str, str] | None = None,
+    api_models: Mapping[str, str] | None = None, request_mode: str = "baseline",
 ) -> model_access.ModelAccess:
     """The operator's model access choices for a new plan, read with the current environment."""
     try:
-        return model_access.choose(claude=claude, gpt=gpt, api_models=api_models)
+        return model_access.choose(claude=claude, gpt=gpt, api_models=api_models, request_mode=request_mode)
     except model_access.ModelAccessError as exc:
         raise BatchError(str(exc)) from None
 
@@ -564,7 +564,7 @@ class BatchPlan:
     reconcile_call_allowance: int
     proposed_call_limit: int
     export_stem: str
-    # Recorded only when a family uses the API, so default plans keep their content and hash.
+    # Omitted for baseline requests through the subscription CLIs.
     model_access: model_access.ModelAccess | None = field(default=None, metadata={"record_if_nonempty": True})
 
     @property

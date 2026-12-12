@@ -81,6 +81,7 @@ def plan(
     settings: ExtractionSettings | None = None, outputs: tuple[str, ...] = DEFAULT_OUTPUTS,
     notes_path: str | Path | None = None, claude_access: str = SUBSCRIPTION, gpt_access: str = SUBSCRIPTION,
     api_models: Mapping[str, str] | None = None,
+    request_mode: str = "baseline",
 ) -> BatchPlan:
     """Validate the inputs and persist an offline plan for the job.
 
@@ -88,7 +89,7 @@ def plan(
     each model family, and ``api_models`` maps plan stages to provider model
     IDs in API mode. API mode needs its key in the environment now.
     """
-    access = choose_model_access(claude_access, gpt_access, api_models)
+    access = choose_model_access(claude_access, gpt_access, api_models, request_mode)
     store = JobStore(job_dir)
     with store.writer() as writer:
         manifest = freeze_manifest(source_csv)

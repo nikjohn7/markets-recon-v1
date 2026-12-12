@@ -95,6 +95,7 @@ async def summary_create(request: Request, bid: str):
         stages, title, workers, call_limit = form.validated()
         frozen = service.plan_summary(
             store, bid, stages=stages, title=title, claude_access=form.claude_access, gpt_access=form.gpt_access,
+            request_mode=form.request_mode,
             steps=form.steps if model_choice.differs(form.steps, model_choice.SUMMARY_STEPS) else None,
         )
     except AppError as exc:

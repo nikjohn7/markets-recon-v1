@@ -152,6 +152,7 @@
     families the steps use ("claude", "gpt"). -#}
 {% macro model_access_readonly(access, families=("claude", "gpt")) -%}
 <dl class="dl">
+  <dt>Model requests</dt><dd>{{ "Optimized" if access.get("request_policy") else "Baseline" }}</dd>
   {%- if "claude" in families %}
   <dt>Claude</dt><dd>{{ access.claude | access }}</dd>
   {%- endif %}
@@ -165,6 +166,19 @@
 {#- ` form="ID"` when the inputs sit outside their form; nothing otherwise. -#}
 {% macro form_attr(form_id) -%}
 {%- if form_id %} form="{{ form_id }}"{% endif -%}
+{%- endmacro %}
+
+{% macro request_mode(mode, form_id=None) -%}
+<div class="field mt-sm">
+  <label class="label" for="request-mode">Model requests</label>
+  <select class="input" id="request-mode" name="request_mode"{{ form_attr(form_id) }} aria-describedby="request-help">
+    <option value="baseline"{% if mode == "baseline" %} selected{% endif %}>Baseline</option>
+    <option value="optimized"{% if mode == "optimized" %} selected{% endif %}>Optimized</option>
+  </select>
+  <p class="hint" id="request-help">Optimized requests put shared instructions first. Results may differ.
+    Providers may charge for cache writes. Savings are unverified.
+    {% if not form_id %}GPT document summaries require optimized requests and Markdown that fits in one request.{% endif %}</p>
+</div>
 {%- endmacro %}
 
 {#- Models table before start. models: model_choice.ModelChoice; differs_line: the note shown when

@@ -66,6 +66,28 @@ published complete record. Different run IDs cannot share a directory.
 These guarantees cover ordinary writes and interrupted index updates; this
 does not implement job recovery or chunk resume.
 
+## Optimized attempts
+
+The approved plan binds `model_access.request_policy`, per-stage models,
+access routes, overrides and implementation hashes. In optimized attempts,
+`configuration.request_settings` records the frozen access and policy.
+`reusable_bytes` and `reusable_sha256` identify the fixed UTF-8 prefix of
+`full_prompt`. The remaining bytes are the variable text before transport
+path substitutions, page notices and attachment delivery. Repairs share
+the prefix and retain the earlier response and validation error in the
+variable portion. Baseline attempts omit these extra fields.
+
+For Claude, the prefix goes to the appended system file or API system block.
+For GPT it stays at the front of the user prompt. The transport records the
+effective CLI arguments or API settings and hashes the delivered stdin or
+user text as `provider_prompt_sha256`. The API settings include any cache
+control, routing key or explicit mode. Explicit mode marks only the first
+text block. On `document_text` the transport appends verified Markdown after
+path rewriting. Reproduce it from the recorded input and document SHA-256,
+with the header and end marker in `transport_inputs`. The attempt stores
+no additional copy of the native file. CLI-created internal messages and
+provider cache entries are outside the record.
+
 ## Usage in batch and summary status
 
 The service counts each ledger sequence once per report. A saved outcome

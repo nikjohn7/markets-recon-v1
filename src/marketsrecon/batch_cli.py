@@ -7,13 +7,13 @@ import sys
 from pathlib import Path
 
 from marketsrecon import batch
-from marketsrecon.batch_plan import API_MODEL_STAGES, DEFAULT_OUTPUTS, BatchError, access_in_use
+from marketsrecon.batch_plan import API_MODEL_STAGES, DEFAULT_OUTPUTS, BatchError, ModelSettings, access_in_use
 from marketsrecon.batch_workers import DEFAULT_WORKERS
-from marketsrecon.llm import Runner
-from marketsrecon.model_access import ACCESS_MODES, SUBSCRIPTION
+from marketsrecon.llm import DEFAULT_CODEX_MODEL, Runner
+from marketsrecon.model_access import ACCESS_MODES, REQUEST_MODES, SUBSCRIPTION
 from marketsrecon.recording import jsonable
 from marketsrecon.summary_plan import API_MODEL_STAGES as SUMMARY_API_MODEL_STAGES
-from marketsrecon.summary_plan import SUMMARY_STAGES
+from marketsrecon.summary_plan import SUMMARY_STAGES, default_digest_settings
 
 
 # Last selected summary stage -> the stages the summary plan runs.
@@ -53,6 +53,8 @@ def _api_model(value: str) -> tuple[str, str]:
 
 def _access_options(stages: tuple[str, ...], *families: str) -> argparse.ArgumentParser:
     access = argparse.ArgumentParser(add_help=False)
+    access.add_argument("--request-mode", choices=REQUEST_MODES, default="baseline",
+                        help="freeze baseline (default) or optimized model requests")
     for family in families:
         access.add_argument(
             f"--{family.lower()}-access", choices=ACCESS_MODES, default=SUBSCRIPTION,
@@ -132,6 +134,8 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
         "--through", choices=tuple(SUMMARY_THROUGH), default="binder",
         help="last stage to run: digests, firm pages, or the binder (default: binder)",
     )
+    plan.add_argument("--digest-gpt", choices=ACCESS_MODES,
+                      help="use GPT for verified Markdown digests in optimized mode, via the selected route")
     plan.add_argument("--title", help="binder title; requires the binder stage")
     plan.add_argument(
         "--format-markdown", action=argparse.BooleanOptionalAction, default=None,
@@ -149,9 +153,15 @@ def _add_summary_commands(commands: argparse._SubParsersAction, job: argparse.Ar
 
 def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
     if args.summary_command == "plan":
+        digest = None
+        if args.digest_gpt:
+            if args.request_mode != "optimized":
+                raise BatchError("GPT document summaries require --request-mode optimized and native Markdown")
+            digest = ModelSettings("codex", DEFAULT_CODEX_MODEL, default_digest_settings().effort)
         plan = batch.plan_summary(
             args.job_dir, args.summary, stages=SUMMARY_THROUGH[args.through],
             title=args.title, format_markdown=args.format_markdown,
+            digest=digest, gpt_access=args.digest_gpt or SUBSCRIPTION, request_mode=args.request_mode,
             claude_access=args.claude_access, api_models=_api_models(args),
         )
         return {"summary_plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
@@ -196,6 +206,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
     if args.command == "plan":
         outputs = ("reconcile",) if args.reconcile_only else DEFAULT_OUTPUTS
         plan = batch.plan(args.sources, args.job_dir, notes_path=args.group_notes, outputs=outputs,
+                          request_mode=args.request_mode,
                           claude_access=args.claude_access, gpt_access=args.gpt_access, api_models=_api_models(args))
         return {"plan_sha256": plan.sha256, **jsonable(plan), "model_access": access_in_use(plan.model_access)}
 

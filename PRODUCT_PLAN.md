@@ -89,7 +89,9 @@ reviewed result and regenerate or withhold summaries after material changes.
    with plain wording on every screen and delete for batches and summaries.
 9. [Model usage and prompt-cache reporting](tasks/09-model-usage.md). Show
    reported consumption by stage, provider and model for each batch and summary.
-10. Packaging. Validate a packaged deployment, data access, retention, and
+10. [Optimized model requests](tasks/10-optimized-requests.md). Offer a frozen
+    opt-in layout with reusable instructions and verified Markdown delivery.
+11. Packaging. Validate a packaged deployment, data access, retention, and
    recovery in the agreed client environment.
 
 Each item's number is its task number. Its brief is added to `tasks/` when

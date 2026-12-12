@@ -568,6 +568,7 @@ class PlanForm:
     call_limit: str = ""
     # A preset button without JavaScript: show the chosen models again and start nothing.
     update: bool = False
+    request_mode: str = "baseline"
 
     @classmethod
     def from_form(cls, form) -> PlanForm:
@@ -576,7 +577,8 @@ class PlanForm:
             return value.strip() if isinstance(value, str) else default
         return cls(text("through", "binder"), text("title"), text("claude_access", "subscription"),
                    text("gpt_access", "subscription"), workers=text("workers", str(service.DEFAULT_WORKERS)),
-                   call_limit=text("call_limit"), update=bool(text("preset")))
+                   call_limit=text("call_limit"), update=bool(text("preset")),
+                   request_mode=text("request_mode", "baseline"))
 
     @property
     def modes(self) -> dict:

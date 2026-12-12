@@ -38,6 +38,7 @@ from marketsrecon.batch_plan import BatchError, file_sha256
 from marketsrecon.batch_store import AttemptRecord, JobStore, Receipt
 from marketsrecon.batch_workers import EngineCall, PreparedItem, run_items
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import request_settings
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
 from marketsrecon.summary_digests import DigestCheckpoint, verify_digests
 from marketsrecon.summary_dispatch import SummaryDispatch, read_summary_calls, verify_attempt_calls
@@ -313,7 +314,8 @@ class _FirmPageItem:
     def prepare(self, attempt: AttemptRecord) -> PreparedItem:
         root = firm_page_attempt_root(self.firm.page, attempt.attempt_id)
         _copy_inputs(self.writer, root, self.inputs, "digest")
-        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), FIRM_PAGE_STAGE)
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), FIRM_PAGE_STAGE,
+                                   request_settings=request_settings(self.plan.model_access))
         settings = self.plan.settings.firm_page
         call = EngineCall(summarize.run_firmpages, {
             "digests_dir": self.writer.path(root / "digests"), "results_path": self.batch.results_path,

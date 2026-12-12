@@ -57,6 +57,9 @@ class RecordingContext:
     )
     # A whole native document the call may read (summary digests).
     document_read: Path | None = None
+    document_sha256: str | None = None
+    native_markdown: bool = False
+    request_settings: dict | None = None
 
     def __post_init__(self) -> None:
         if not self.run_id.strip() or not self.stage.strip():

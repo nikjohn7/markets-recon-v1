@@ -13,7 +13,7 @@ so authorization, call limits, recording, workers and resume are unchanged.
 - Requests carry content, never file paths. A page route renders the
   requested pages with the reviewed page rendering
   (``page_render.render_page_images``), attaches them as labelled images and
-  starts the prompt with the page notice. A whole-document read (Claude
+  starts the variable text with the page notice. A whole-document read (Claude
   only) attaches a private, hash-checked copy of the document. Every
   recorded input path the prompt names is rewritten, and an attached file
   must be named.
@@ -50,7 +50,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from marketsrecon import page_render
+from marketsrecon import claude_cache, gpt_cache, page_render
+from marketsrecon.gpt_cache import OPENAI_API_URL
 from marketsrecon.cli_transport import (
     CODEX_PDF_REFERENCE,
     DEFAULT_RATE_LIMIT_DELAY,
@@ -65,6 +66,7 @@ from marketsrecon.cli_transport import (
 )
 from marketsrecon.page_render import IMAGE_MAX_PAGES
 from marketsrecon.transport_inputs import (
+    MARKDOWN_REFERENCE,
     READ_OUTPUT_TOKENS,
     TEXT_OUTPUT_TOKENS,
     AccessStop,
@@ -83,7 +85,6 @@ ANTHROPIC_KEY_ENV = "ANTHROPIC_API_KEY"
 OPENAI_KEY_ENV = "OPENAI_API_KEY"
 OPENAI_BASE_URL_ENV = "OPENAI_BASE_URL"
 ANTHROPIC_API_URL = "https://api.anthropic.com"
-OPENAI_API_URL = "https://api.openai.com/v1"
 
 # The longest a request may wait for data from the provider before it fails as a timeout,
 # as the CLI watchdog allows Codex.
@@ -155,21 +156,22 @@ def outbound_prompt(request: TransportRequest, attached: Path | None = None, lab
     prompt names becomes its file name, marked as not attached. All forms are
     replaced in one pass, longest first, like ``cli_transport.rewrite_path``.
     """
+    prompt = request.dynamic
     forms: dict[str, str] = {}
     if attached is not None:
         forms.update(_forms(Path(attached), label, every_form=True))
-        if not any(form in request.prompt for form in forms):
+        if not any(form in prompt for form in forms):
             raise TransportStop("the request does not name the file the transport would attach")
     for name in request.input_file_hashes:
         path = Path(name)
         for form, replacement in _forms(path, f"{path.name} (a local file that is not attached)",
                                         every_form=False).items():
             forms.setdefault(form, replacement)
-    present = sorted((form for form in forms if form in request.prompt), key=len, reverse=True)
+    present = sorted((form for form in forms if form in prompt), key=len, reverse=True)
     if not present:
-        return request.prompt
+        return prompt
     pattern = re.compile("|".join(re.escape(form) for form in present))
-    return pattern.sub(lambda match: forms[match.group(0)], request.prompt)
+    return pattern.sub(lambda match: forms[match.group(0)], prompt)
 
 
 def _same_model(reported: Any, requested: str) -> bool:
@@ -303,13 +305,8 @@ class ApiTransport:
             raise TransportStop("whole-document reads use the Claude transport")
         screen_request(request, route)
         pages = len(attached_pages(request.visual_pdf)) if route == "page_images" else 0
-        document = None
-        if route == "document_read":
-            try:
-                document = Path(request.document_read).stat().st_size
-            except OSError as exc:
-                raise TransportStop(f"the document to read is unavailable: {type(exc).__name__}") from None
-        self._size(stdin_bytes(request.prompt), pages, 0, document)
+        prompt_bytes, document = request.text_sizes(route)
+        self._size(prompt_bytes, pages, 0, document)
 
     def _size(self, prompt_bytes: int, pages: int, image_bytes: int, document_bytes: int | None) -> dict[str, int]:
         raise NotImplementedError
@@ -342,10 +339,18 @@ class ApiTransport:
                 document = scratch / f"document{original.suffix.lower()}"
                 facts["document_sha256"] = private_copy(original, document, request.input_file_hashes)
                 prompt = outbound_prompt(request, original, DOCUMENT_REFERENCE)
+            elif route == "document_text":
+                dynamic = outbound_prompt(request, request.document_read, MARKDOWN_REFERENCE)
+                prompt = request.inline_prompt(dynamic, facts)
             else:
                 prompt = outbound_prompt(request)
-            size = self._size(stdin_bytes(prompt), len(images), sum(image.bytes for image, _ in images),
-                              document.stat().st_size if document is not None else None)
+            document_size = document.stat().st_size if document is not None else None
+            if route == "document_text":
+                document_size = 0
+            size = self._size(stdin_bytes(request.reusable + prompt), len(images),
+                              sum(image.bytes for image, _ in images), document_size)
+            if self.engine == "codex":
+                prompt = request.reusable + prompt
             params, settings = self._params(request, route, model_id, prompt, [data for _, data in images], document)
             size["request_bytes"] = len(json.dumps(params, ensure_ascii=False).encode("utf-8"))
             self._check_request_bytes(size["request_bytes"])
@@ -477,7 +482,9 @@ class AnthropicTransport(ApiTransport):
                           "data": base64.standard_b64encode(document.read_bytes()).decode("ascii")}
             else:
                 try:
-                    source = {"type": "text", "media_type": "text/plain", "data": document.read_text(encoding="utf-8")}
+                    text = (document.read_bytes().decode("utf-8") if request.reusable
+                            else document.read_text(encoding="utf-8"))
+                    source = {"type": "text", "media_type": "text/plain", "data": text}
                 except UnicodeError as exc:
                     raise CallRejected("the document to read is not UTF-8 text or a PDF") from exc
             content.append({"type": "document", "source": source})
@@ -488,7 +495,9 @@ class AnthropicTransport(ApiTransport):
         }
         if request.effort is not None:
             settings["output_config"] = {"effort": request.effort}
-        return {"model": model_id, "messages": [{"role": "user", "content": content}], **settings}, settings
+        options, cache = claude_cache.api_options(model_id, request.reusable)
+        params = {"model": model_id, "messages": [{"role": "user", "content": content}], **settings, **options}
+        return params, {**settings, **cache}
 
     def _call(self, params, facts):
         import anthropic
@@ -577,7 +586,7 @@ class OpenAICompatibleTransport(ApiTransport):
             ]
         else:
             content = prompt
-        settings: dict[str, Any] = {}
+        content, settings = gpt_cache.api_options(self.base_url, model_id, request.reusable, content)
         if request.effort is not None:
             settings["reasoning_effort"] = request.effort
         params = {"model": model_id, "messages": [{"role": "user", "content": content}], **settings}

@@ -48,8 +48,9 @@
       <legend class="legend legend--section">Models</legend>
       {{ ui.models_section(models, differs_line, "/batches/" ~ bid ~ "/summaries", claude_access=form.claude_access, gpt_access=form.gpt_access) }}
     </fieldset>
-    <details class="details"{% if error and form.call_limit %} open{% endif %}>
+    <details class="details"{% if (error and form.call_limit) or form.request_mode == "optimized" %} open{% endif %}>
       <summary>{{ ui.icon("expand_more") }}<span>Advanced</span></summary>
+      {{ ui.request_mode(form.request_mode) }}
       <div class="field mt-sm">
         <label class="label" for="summary-call-limit">Safety cap on model requests</label>
         <input class="input" id="summary-call-limit" name="call_limit" type="text" inputmode="numeric" autocomplete="off" value="{{ form.call_limit }}" aria-describedby="summary-call-limit-help">
