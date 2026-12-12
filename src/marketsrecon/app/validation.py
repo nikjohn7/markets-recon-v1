@@ -474,14 +474,15 @@ def _swap_html(data: DataDir, bid: str, columns: dict, header: list[str], rows: 
             companion = next((name for name in sorted(html_held) if PurePosixPath(name).stem == stem), None)
             if companion:
                 rendered = _rendered_pdf(data, bid, companion, url, records)
-                if rendered:
-                    if pdf_key is None:
-                        pdf_key = "pdf_file"
-                        header.append(pdf_key)
-                        for other in rows:
-                            other.setdefault(pdf_key, "")
-                    row[pdf_key] = rendered
-                    changed = True
+                if pdf_key is None:
+                    pdf_key = "pdf_file"
+                    header.append(pdf_key)
+                    for other in rows:
+                        other.setdefault(pdf_key, "")
+                # A failed rendering keeps the HTML name, so the check blocks the row instead of
+                # proceeding with the Markdown alone.
+                row[pdf_key] = rendered or companion
+                changed = True
     if json.dumps(records, sort_keys=True) != before:
         write_json(data.intake_dir(bid) / RENDER_RECORD, records)
     return changed
