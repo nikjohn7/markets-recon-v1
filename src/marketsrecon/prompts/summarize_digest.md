@@ -1,6 +1,6 @@
 # Per-source digest - reader-summary stage 1
 
-_Version: v1.3_
+_Version: v1.4_
 
 Extract the main themes of one outlook for the firm-page writer. Read only
 the exact file named by `native_source_path`, keeping its path and extension
@@ -9,6 +9,11 @@ with another extension. If it is a PDF, inspect the pages, charts and tables
 in that file. For Markdown or another text snapshot, use its text, tables and
 visible page markers, and omit information that needs a missing visual. Use
 the rolling notes below to locate themes and confirm them in that file.
+
+Carry the document's stated outlook period into the relevant theme points,
+even when the period appears only in a heading or introduction. Preserve
+distinct forecast horizons. If the period is ambiguous, omit it. Never
+infer a forecast year from the publication date.
 
 Check every claim against the document, including theme labels and points.
 Keep the original scope, actor, qualifiers and figures. State a cause, link,

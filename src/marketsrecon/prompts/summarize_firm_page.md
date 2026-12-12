@@ -1,9 +1,12 @@
 # Per-firm reader page - reader-summary stage 2
 
-_Version: v1.3_
+_Version: v1.4_
 
-Write one investor-facing page on the firm's 2026 outlook. Cover the main
-themes with specific figures and examples, and integrate the allocation calls.
+Write one investor-facing page on the firm's outlook. Use only outlook
+periods the sources state. Keep distinct horizons separate and omit the
+year when it is unclear. A publication date alone does not establish a
+forecast period. Cover the main themes with specific figures and examples,
+and integrate the allocation calls.
 
 ## Calls and grounding
 
