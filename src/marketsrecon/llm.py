@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
 import hashlib
 import time
@@ -25,6 +26,7 @@ from marketsrecon.cli_transport import CliTransport, TransportRequest
 from marketsrecon.llm_watchdog import claude_result
 from marketsrecon.schemas import CandidateCall, CheckVerdict, QualifierOnly, SchemaError
 from marketsrecon import provenance
+from marketsrecon.prompt_layout import optimized_digest_template, optimized_prompt
 from marketsrecon.recording import (
     SCHEMA_VERSION, RecordingContext, RecordingError, content_hash, jsonable,
     require_context, write_attempt,
@@ -234,7 +236,15 @@ def call_parsed(
     prompt_path = Path(prompt_file)
     prompt_bytes = prompt_path.read_bytes()
     template = prompt_bytes.decode("utf-8")
-    base_prompt = _fill_template(template, template_vars)
+    optimized = context.request_settings is not None
+    reusable = ""
+    if optimized:
+        layout = optimized_digest_template(template) if context.stage == "digest" else template
+        reusable, dynamic = optimized_prompt(layout, template_vars, inputs)
+        prompt = reusable + dynamic
+    else:
+        base_prompt = _fill_template(template, template_vars)
+        prompt = _compose_prompt(base_prompt, inputs)
     try:
         input_file_hashes = {str(path.resolve()): hashlib.sha256(path.read_bytes()).hexdigest()
                              for path in context.input_files}
@@ -259,6 +269,11 @@ def call_parsed(
             "configuration_version": SCHEMA_VERSION,
             "parser": f"{parser.__module__}.{parser.__qualname__}",
         }
+        if optimized:
+            metadata["configuration"]["request_settings"] = context.request_settings
+            prefix = reusable.encode("utf-8")
+            metadata["reusable_sha256"] = hashlib.sha256(prefix).hexdigest()
+            metadata["reusable_bytes"] = len(prefix)
         metadata["configuration_hash"] = content_hash(metadata["configuration"])
         if context.visual_pdf is not None:
             visual_pdf = context.visual_pdf
@@ -276,11 +291,14 @@ def call_parsed(
                 "attached_pages": [],
                 "opened_pages": None,
             }
-        if context.document_read is not None and str(context.document_read.resolve()) not in input_file_hashes:
-            raise ValueError("a document read must be included in the recorded input files")
+        if context.document_read is not None:
+            digest = input_file_hashes.get(str(context.document_read.resolve()))
+            if digest is None:
+                raise ValueError("a document read must be included in the recorded input files")
+            if context.document_sha256 is not None and digest != context.document_sha256:
+                raise ValueError("the native document no longer matches the authoritative version")
     except (OSError, TypeError, ValueError) as exc:
         raise RecordingError(f"could not capture model-call inputs: {exc}") from exc
-    prompt = _compose_prompt(base_prompt, inputs)
     last_error = ""
     raw_response = ""
     record_paths: list[Path] = []
@@ -307,7 +325,8 @@ def call_parsed(
                 effort=effort, command=tuple(command), prompt=prompt,
                 stage=context.stage, visual_pdf=context.visual_pdf, document_read=context.document_read,
                 input_file_hashes=dict(input_file_hashes), inputs=inputs,
-                memory=_memory_text(template_vars), repair=repair,
+                memory=_memory_text(template_vars), repair=repair, reusable=reusable,
+                native_markdown=context.native_markdown,
             )
             check = getattr(runner, "check_request", None)
             if callable(check):
@@ -452,7 +471,11 @@ def call_parsed(
                 if attempt - budget_start + 1 >= max_attempts:
                     break
                 repair = (raw_response, last_error)
-                prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
+                if optimized:
+                    _, dynamic = optimized_prompt(layout, template_vars, inputs, repair=repair, repair_format=repair_format)
+                    prompt = reusable + dynamic
+                else:
+                    prompt = _repair_prompt(base_prompt, inputs, raw_response, last_error, repair_format=repair_format)
             except Exception as exc:
                 record["parse_error"] = {"type": type(exc).__name__, "message": str(exc)}
                 persist("parser_error")
@@ -820,9 +843,8 @@ _default_runner: Any = CliTransport()
 def _fill_template(base_prompt: str, template_vars: dict[str, Any] | None) -> str:
     if not template_vars:
         return base_prompt
-    for key, value in template_vars.items():
-        base_prompt = base_prompt.replace("{{" + key + "}}", str(value))
-    return base_prompt
+    # Substitute only placeholders from the original template, never from inserted source text.
+    return re.sub(r"\{\{(\w+)\}\}", lambda m: str(template_vars.get(m[1], m[0])), base_prompt)
 
 
 def _compose_prompt(base_prompt: str, inputs: dict[str, Any]) -> str:

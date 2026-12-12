@@ -44,7 +44,7 @@
           </th>
           <td>{% if run.view %}{{ ui.chip(run.view.label, run.view.colour) }}{% else %}{{ DASH }}{% endif %}</td>
           <td>{{ (run.binder_title | dash) if run.has_binder else DASH }}</td>
-          <td>{{ run.access_text }}</td>
+          <td>{{ run.access_text }}{% if run.access.get('request_policy') %} · Optimized requests{% endif %}</td>
           <td>{{ run.outputs_cell }}</td>
         </tr>
         {%- endfor %}
@@ -102,7 +102,7 @@
 
 {#- Word report title · model access. -#}
 {% macro settings_line(run) -%}
-{%- if run.has_binder and run.binder_title %}Word report title “{{ run.binder_title }}” · {% endif %}{{ run.access_text }}
+{%- if run.has_binder and run.binder_title %}Word report title “{{ run.binder_title }}” · {% endif %}{{ run.access_text }}{% if run.access.get('request_policy') %} · Optimized requests{% endif %}
 {%- endmacro %}
 
 {#- Created · Started · Done (duration). -#}

@@ -32,7 +32,7 @@ _PLAN_FIELDS = frozenset({
     "schema_version", "summary_id", "job_id", "batch", "stages", "settings", "sources", "firms",
     "implementation", "proposed_call_limit",
 })
-# Recorded only when a model family uses the API.
+# Omitted for baseline requests through the subscription CLIs.
 _OPTIONAL_FIELDS = frozenset({"model_access"})
 # Summary stage -> the stage its model calls record, for per-stage API model IDs.
 API_MODEL_STAGES = {"digest": "digest", "firm_page": "firm_page"}
@@ -370,6 +370,9 @@ def build_summary_plan(
     sources = included_sources(batch_plan, unit_receipts, data)
     if not sources:
         raise BatchError("The batch results hold no documents to summarize")
+    if (settings.digest.engine == "codex" and access and access.request_policy
+            and any(document.source_type != "md" for document in data.documents)):
+        raise BatchError("GPT document summaries require native Markdown for every included document")
     firms = expected_firms(data) if "firm_pages" in selected else ()
     plan = SummaryPlan(
         SUMMARY_PLAN_VERSION, summary_id, batch_plan.job_id,

@@ -113,6 +113,7 @@ def plan_summary(
     title: str | None = None, format_markdown: bool | None = None,
     digest: ModelSettings | None = None, firm_page: ModelSettings | None = None,
     claude_access: str = SUBSCRIPTION, gpt_access: str = SUBSCRIPTION, api_models: Mapping[str, str] | None = None,
+    request_mode: str = "baseline",
 ) -> SummaryPlan:
     """Freeze an offline summary plan for a completed batch; makes no model calls.
 
@@ -125,7 +126,7 @@ def plan_summary(
     """
     store = SummaryStore(job_dir, summary_id)
     stages = validate_stages(stages)
-    access = choose_model_access(claude_access, gpt_access, api_models)
+    access = choose_model_access(claude_access, gpt_access, api_models, request_mode)
     batch_store = store.batch_store()
     batch_store.read_state()
     try:

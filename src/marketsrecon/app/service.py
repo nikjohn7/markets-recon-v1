@@ -352,7 +352,8 @@ def plan_batch(data: DataDir, bid: str) -> BatchPlan:
     try:
         frozen = batch.plan(
             csv_path, data.job_dir(bid), outputs=outputs_for(record.get("outputs", "results_and_spreadsheets")),
-            notes_path=notes if request is not None else None, **options,
+            notes_path=notes if request is not None else None,
+            request_mode=record.get("request_mode", "baseline"), **options,
         )
     except Exception as exc:
         raise classify(exc) from exc
@@ -602,7 +603,7 @@ def next_summary_id(data: DataDir, bid: str) -> str:
 def plan_summary(
     data: DataDir, bid: str, sid: str | None = None, *, stages: tuple[str, ...] = SUMMARY_STAGES,
     title: str | None = None, claude_access: str = "subscription", gpt_access: str = "subscription",
-    steps: dict | None = None,
+    steps: dict | None = None, request_mode: str = "baseline",
 ) -> SummaryPlan:
     """Freeze a summary plan for the finished batch and record it in the registry.
 
@@ -621,7 +622,8 @@ def plan_summary(
         options = {key: value for key, value in custom.items() if key != "chosen" and value is not None}
         options.update(custom["chosen"])
     try:
-        frozen = batch.plan_summary(data.job_dir(bid), sid, stages=tuple(stages), title=title or None, **options)
+        frozen = batch.plan_summary(data.job_dir(bid), sid, stages=tuple(stages), title=title or None,
+                                    request_mode=request_mode, **options)
     except Exception as exc:
         raise classify(exc) from exc
     with data.edit_batch(bid) as record:

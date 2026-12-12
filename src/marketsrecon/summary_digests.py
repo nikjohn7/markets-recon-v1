@@ -23,6 +23,7 @@ from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import AttemptRecord, JobStore, Receipt
 from marketsrecon.batch_workers import EngineCall, PreparedItem, run_items
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import request_settings
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
 from marketsrecon.summary_dispatch import SummaryDispatch, read_summary_calls, verify_attempt_calls
 from marketsrecon.summary_plan import IncludedSource, SummaryPlan
@@ -220,7 +221,8 @@ class _DigestItem:
         root = digest_attempt_root(source_id, attempt.attempt_id)
         _check_unit(self.batch, self.source)
         self.run_dir = verify_source_run(self.batch, self.plan, source_id)
-        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), DIGEST_STAGE)
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), DIGEST_STAGE,
+                                   request_settings=request_settings(self.plan.model_access))
         settings = self.plan.settings.digest
         call = EngineCall(summarize.run_digests, {
             "run_dir": self.run_dir, "results_path": self.batch.results_path,

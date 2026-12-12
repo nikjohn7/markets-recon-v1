@@ -24,6 +24,7 @@ from typing import Self
 
 from marketsrecon import provenance, summarize
 from marketsrecon.batch_dispatch import (
+    check_request_settings,
     _OUTCOMES,
     CallRecord,
     DispatchError,
@@ -36,6 +37,7 @@ from marketsrecon.batch_dispatch import (
 )
 from marketsrecon.batch_plan import BatchError, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore
+from marketsrecon.model_access import request_settings
 from marketsrecon.recording import AttemptCompletion, AttemptReservation, RecordingContext, content_hash, jsonable
 from marketsrecon.resources import PACKAGE_ROOT
 from marketsrecon.summary_plan import SummaryPlan, validate_summary_id
@@ -346,7 +348,8 @@ class SummaryDispatch:
 
     def bind(self, attempt: AttemptRecord, context: RecordingContext) -> RecordingContext:
         """Return `context` with the reservation hook from `reservation`."""
-        return replace(context, reserve_attempt=self.reservation(attempt, context))
+        return replace(context, request_settings=request_settings(self.plan.model_access),
+                       reserve_attempt=self.reservation(attempt, context))
 
     def reservation(self, attempt: AttemptRecord, context: RecordingContext) -> AttemptReservation:
         """Return a reservation hook that records each call before dispatch.
@@ -406,6 +409,7 @@ class SummaryDispatch:
         return reserve
 
     def _verify_model(self, attempt: AttemptRecord, raw: dict) -> None:
+        check_request_settings(raw, self.plan.model_access)
         stage = attempt.stage
         if raw["run_id"] != attempt.attempt_id or raw["stage"] != stage:
             raise DispatchError("Model call stage does not match its summary attempt")

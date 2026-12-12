@@ -1,6 +1,7 @@
 """Owner approvals and durable call reservations for the batch service."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -11,6 +12,7 @@ from typing import Self
 from marketsrecon import llm, provenance, reconcile, run, sharedevidence
 from marketsrecon.batch_plan import RECONCILE_STAGE, BatchError, BatchPlan, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter
+from marketsrecon.model_access import ModelAccess, request_settings
 from marketsrecon.recording import (
     SCHEMA_VERSION,
     AttemptCompletion,
@@ -363,6 +365,19 @@ def read_calls(store: JobStore, *, recover_outcomes: bool = True) -> tuple[CallR
     return tuple(calls)
 
 
+def check_request_settings(raw: dict, access: ModelAccess | None) -> None:
+    expected = request_settings(access)
+    if raw["configuration"].get("request_settings") != expected:
+        raise DispatchError("Request layout or provider settings differ from the approved plan")
+    if expected is not None:
+        size = raw.get("reusable_bytes")
+        prompt = raw["full_prompt"].encode("utf-8")
+        if (type(size) is not int or not 0 < size < len(prompt)
+                or hashlib.sha256(prompt[:size]).hexdigest() != raw.get("reusable_sha256")
+                or content_hash(raw["configuration"]) != raw["configuration_hash"]):
+            raise DispatchError("Inconsistent optimized request metadata")
+
+
 class BatchDispatch:
     """Bind the engine's attempt observer to an owner-approved job operation."""
 
@@ -473,7 +488,8 @@ class BatchDispatch:
         self, attempt: AttemptRecord, context: RecordingContext, *,
         verify_request: Callable[[dict], None] | None = None,
     ) -> RecordingContext:
-        return replace(context, reserve_attempt=self.reservation(attempt, context, verify_request=verify_request))
+        return replace(context, request_settings=request_settings(self.plan.model_access if self.plan else None),
+                       reserve_attempt=self.reservation(attempt, context, verify_request=verify_request))
 
     def reservation(
         self, attempt: AttemptRecord, context: RecordingContext, *,
@@ -522,6 +538,7 @@ class BatchDispatch:
         return reserve
 
     def _verify_model(self, raw: dict) -> None:
+        check_request_settings(raw, self.plan.model_access if self.plan else None)
         if self.settings.get(raw["stage"]) != ModelSettings(raw["engine"], raw["model"], raw["effort"]):
             raise DispatchError("Dispatch settings do not match the frozen model settings")
         if self.plan is not None:

@@ -137,6 +137,10 @@
   {{ ui.models_section(models, differs_line, "/batches/" ~ bid ~ "/models", form_id="plan-form",
                        claude_access=claude_access, gpt_access=gpt_access, base_url=base_url,
                        base_url_error=base_url_error, base_url_env=base_url_env) }}
+  <details class="details"{% if record.get("request_mode") == "optimized" %} open{% endif %}>
+    <summary>{{ ui.icon("expand_more") }}<span>Advanced</span></summary>
+    {{ ui.request_mode(record.get("request_mode", "baseline"), "plan-form") }}
+  </details>
 </section>
 
 {#- Review and start, delete -#}

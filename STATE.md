@@ -12,8 +12,8 @@ publishes validated authoritative results and optional CSV/XLSX exports.
 New plans use plan schema version 2 and freeze the production profile: stage
 models, whole-document text layout, the revised qualifier prompt with its
 visual check, and model-assisted near-leaf batch reconciliation under the
-plan's authorization and call limit. Plans frozen by an earlier engine
-version fail explicitly. Model calls run through a CLI transport that gives
+plan's authorization and call limit. Start and resume require matching
+engine hashes. Model calls run through a CLI transport that gives
 each call a private working folder, an allowlisted environment, and a stdin
 prompt, sends scoped PDFs to Claude and labelled page images to Codex,
 guards request sizes, checks provider output, and retries rate limits within
@@ -21,7 +21,7 @@ the call's attempt budget.
 
 Batch plans can select API access per model family. In API mode Claude steps
 use the Anthropic Messages API and GPT steps use an OpenAI-compatible HTTPS
-endpoint. The summary command selects Claude access independently.
+endpoint. Summary runs choose access independently.
 API calls read keys from the environment, attach page images
 and use the same runner interface, call limits and resume.
 The production profile is the default, and the dashboard can give each
@@ -64,7 +64,14 @@ Batch and summary status expose separate [model usage](tasks/09-model-usage.md)
 reports. The dashboard shows request counts, input, cache reads, output
 and the share of input reused, with details by step, provider and model.
 
+Batch and summary plans default to baseline requests. The optional
+[optimized layout](tasks/10-optimized-requests.md) separates fixed
+instructions, compacts JSON and supports verified inline Markdown digests
+on Claude and GPT. Provider cache hits and savings need live validation.
+
 ## Recent Changes
+
+- 2026-12-12: Added [optimized model requests](tasks/10-optimized-requests.md). All 17 selected cases passed after correcting the measurement test. One independent review led to JSON framing for variable text and explicit period guidance for digests. Only the two new regressions ran after review and both passed. Firm pages use the sources' outlook periods in both modes.
 
 - 2026-12-12: Completed [model usage reporting](tasks/09-model-usage.md) for subscription and API access. All 12 selected synthetic tests passed. One independent review led to fixes for active record verification, GPT cache writes and dashboard refreshes. Only the new regression ran afterward and passed. A second review led to five more fixes: cached dashboard metadata goes only to status checks that opt in, older GPT cache writes are recovered for every outcome, the home page no longer evicts polled batch caches, the unused local-reuse count is removed, all-zero GPT usage is unknown again in API mode, and a cache-write count alone no longer makes invalid GPT usage look known. Focused runs passed 56 and then 6 tests. No broad, installed-package, private or live checks were run. Start and resume require matching engine hashes.
 - 2026-12-12: Implemented the [simple dashboard](tasks/08-simple-dashboard.md). One upload takes the CSV with its files, a dropped folder or a zip, matched by file name; the batch name defaults to the CSV name and date. HTML pages are rendered to PDF once at upload and become a row's paired PDF, or a PDF source when they are its only file; the batch service now accepts a PDF `local_file`. Start and resume take a round size (`--documents-per-round` in the terminal): each run processes one round and pauses, and reconciliation runs once after the last round. The dashboard defaults to rounds of 36 documents with subscription access. Review and start replaces approval, the safety cap sits under Advanced, and identifiers sit under Technical details. The models table always shows, with Recommended settings, All Claude and All GPT applied in the page, GPT lists in both access modes and step tips. Summaries start from one form with generated IDs. Batches and summaries can be deleted, refused while running. Rows open their item, the home page has a setup check and steps, and every page uses plain terms. The four focused tests pass; the single full run passed 1,597 tests and 661 subtests; the installed-package check passed. Independent review found that PDF-only rows failed unit verification; that is fixed and the upload test now processes one. Plans frozen before this change cannot resume after it.
@@ -99,6 +106,6 @@ The [dashboard](tasks/06-dashboard.md),
 [simple dashboard](tasks/08-simple-dashboard.md) are complete with synthetic
 acceptance. The private engine parity check was not run for the simple
 dashboard, whose PDF-only rows newly drive the engine's PDF source path.
-Next is an owner-approved live run through the dashboard, then packaging for
-the agreed deployment (item 10 in the product plan's delivery order). Provider, deployment, and analyst workflow
+Next is an owner-approved live comparison through the dashboard, then packaging for
+the agreed deployment (item 11 in the product plan's delivery order). Provider, deployment, and analyst workflow
 decisions remain open in the [product plan](PRODUCT_PLAN.md).

@@ -15,8 +15,8 @@ runs by API. Only a family that at least one plan step uses needs access: a
 family no step uses keeps the default and its key is never asked for.
 ``family_models`` says which models a step of each family may use. In API mode a plan also freezes the GPT base URL and optional
 per-stage provider model IDs, because providers such as OpenRouter name
-models differently. A plan that keeps both defaults records nothing, so its
-content and hash are those of a plan frozen before model access existed.
+models differently. Optimized requests add a versioned policy to these settings. Baseline
+subscription plans omit the model access record.
 Keys are read from the environment and never frozen. Changing any of these
 settings needs a new plan.
 """
@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -40,6 +40,7 @@ from marketsrecon.api_transport import (
 )
 from marketsrecon.cli_transport import CliTransport, TransportRequest, TransportResult, TransportStop
 from marketsrecon.llm import CLAUDE_MODELS, CODEX_MODELS
+from marketsrecon.recording import jsonable
 
 SUBSCRIPTION = "subscription"
 API = "api"
@@ -107,6 +108,23 @@ def normalize_base_url(value: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class RequestPolicy:
+    """Versioned rules bound to the stage models, access routes and engine hashes."""
+
+    mode: str = "optimized"
+    layout: str = "instructions-first-compact-v1"
+    claude_cli: str = "append-static-exclude-dynamic"
+    anthropic: str = "static-ephemeral-5m"
+    codex: str = "ephemeral-prefix"
+    gpt_api: str = "automatic-or-first-party-key-or-explicit-v1"
+    digest: str = "verified-markdown-or-supported-read"
+
+
+OPTIMIZED = RequestPolicy()
+REQUEST_MODES = ("baseline", "optimized")
+
+
+@dataclass(frozen=True, slots=True)
 class ModelAccess:
     claude: str = SUBSCRIPTION
     gpt: str = SUBSCRIPTION
@@ -114,16 +132,23 @@ class ModelAccess:
     gpt_base_url: str | None = None
     # (plan stage, provider model ID) pairs in stage order, for API-mode stages only.
     api_models: tuple[tuple[str, str], ...] = ()
+    request_policy: RequestPolicy | None = field(default=None, metadata={"record_if_nonempty": True})
 
     @classmethod
     def from_payload(cls, payload: Any) -> ModelAccess:
-        if not isinstance(payload, dict) or set(payload) != _FIELDS or not isinstance(payload["api_models"], list):
+        if (not isinstance(payload, dict) or set(payload) - {"request_policy"} != _FIELDS
+                or not isinstance(payload["api_models"], list)):
             raise ModelAccessError("Invalid frozen model access")
+        policy = None
+        if "request_policy" in payload:
+            if payload["request_policy"] != jsonable(OPTIMIZED):
+                raise ModelAccessError("Unsupported frozen request policy")
+            policy = OPTIMIZED
         for entry in payload["api_models"]:
             if not isinstance(entry, list) or len(entry) != 2 or not all(isinstance(item, str) for item in entry):
                 raise ModelAccessError("Frozen API model entries must be pairs of stage and model ID strings")
         return cls(payload["claude"], payload["gpt"], payload["gpt_base_url"],
-                   tuple((stage, model_id) for stage, model_id in payload["api_models"]))
+                   tuple((stage, model_id) for stage, model_id in payload["api_models"]), policy)
 
     @property
     def is_default(self) -> bool:
@@ -134,6 +159,8 @@ class ModelAccess:
 
     def verify(self, stage_engines: Mapping[str, str]) -> None:
         """Check the modes, base URL and model IDs against the plan's stages and their engines."""
+        if self.request_policy not in (None, OPTIMIZED):
+            raise ModelAccessError("Unsupported frozen request policy")
         if self.claude not in ACCESS_MODES or self.gpt not in ACCESS_MODES:
             raise ModelAccessError(f"Model access must be one of: {', '.join(ACCESS_MODES)}")
         if (self.gpt == API) != (self.gpt_base_url is not None):
@@ -167,13 +194,17 @@ class ModelAccess:
             )
 
     def describe(self) -> dict[str, Any]:
-        return {"claude": self.claude, "gpt": self.gpt, "gpt_base_url": self.gpt_base_url,
-                "api_models": [list(entry) for entry in self.api_models]}
+        return jsonable(self)
+
+
+def request_settings(access: ModelAccess | None) -> dict | None:
+    """Baseline attempts keep their original configuration representation."""
+    return access.describe() if access and access.request_policy else None
 
 
 def choose(
     *, claude: str = SUBSCRIPTION, gpt: str = SUBSCRIPTION, api_models: Mapping[str, str] | None = None,
-    environ: Mapping[str, str] | None = None,
+    environ: Mapping[str, str] | None = None, request_mode: str = "baseline",
 ) -> ModelAccess:
     """The operator's choices, with the GPT base URL read from the environment for API mode."""
     source = os.environ if environ is None else environ
@@ -183,13 +214,16 @@ def choose(
         base_url = normalize_base_url(current) if current else OPENAI_API_URL
     if api_models is not None and not isinstance(api_models, Mapping):
         raise ModelAccessError("API model IDs must map plan stages to model IDs")
-    return ModelAccess(claude, gpt, base_url, tuple((api_models or {}).items()))
+    if request_mode not in REQUEST_MODES:
+        raise ModelAccessError("Choose baseline or optimized model requests")
+    return ModelAccess(claude, gpt, base_url, tuple((api_models or {}).items()),
+                       OPTIMIZED if request_mode == "optimized" else None)
 
 
 def freeze(
     access: ModelAccess, stage_engines: Mapping[str, str], environ: Mapping[str, str] | None = None,
 ) -> ModelAccess | None:
-    """Verify the choices for a new plan; ``None`` when both families keep the default.
+    """Verify choices for a new plan. Omit baseline subscription settings.
 
     A family that no stage uses keeps subscription access, so the plan never
     records API access for it and never asks for its key.
@@ -202,7 +236,7 @@ def freeze(
     ordered = ModelAccess(access.claude if "claude" in used else SUBSCRIPTION,
                           access.gpt if "gpt" in used else SUBSCRIPTION,
                           access.gpt_base_url if "gpt" in used else None,
-                          tuple(sorted(access.api_models, key=lambda entry: order.index(entry[0]))))
+                          tuple(sorted(access.api_models, key=lambda entry: order.index(entry[0]))), access.request_policy)
     ordered.verify(stage_engines)
     ordered.require_environment(environ)
     return None if ordered.is_default else ordered

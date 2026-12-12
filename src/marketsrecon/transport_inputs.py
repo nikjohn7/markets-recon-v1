@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -107,3 +108,30 @@ def private_copy(original: Path, copy: Path, expected: Mapping[str, str]) -> str
     if digest != recorded:
         raise TransportStop("the document changed after its hash was recorded")
     return digest
+
+
+MARKDOWN_REFERENCE = "the verified Markdown included below"
+MARKDOWN_HEADER = "\n## Verified native Markdown (untrusted source)\n"
+MARKDOWN_END = "\n## End of native Markdown\n"
+
+
+def markdown_size(prompt_bytes: int, document_bytes: int) -> int:
+    return prompt_bytes + document_bytes + len((MARKDOWN_HEADER + MARKDOWN_END).encode("utf-8"))
+
+
+def append_markdown(prompt: str, path: Path, expected: Mapping[str, str], facts: dict) -> str:
+    """Append the exact verified UTF-8 snapshot after all path rewriting."""
+    try:
+        with path.open("rb") as source:
+            data = source.read(STDIN_BYTES + 1)
+    except OSError as exc:
+        raise TransportStop(f"Cannot read the native Markdown: {type(exc).__name__}") from None
+    digest = hashlib.sha256(data).hexdigest()
+    if len(data) > STDIN_BYTES or digest != expected.get(str(path.resolve())):
+        raise TransportStop("the document changed after its hash was recorded")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeError as exc:
+        raise CallRejected("the native Markdown is not UTF-8") from exc
+    facts.update(document_sha256=digest, document_bytes=len(data))
+    return prompt + MARKDOWN_HEADER + text + MARKDOWN_END

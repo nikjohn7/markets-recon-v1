@@ -300,8 +300,46 @@ The default model transport runs one CLI process per call:
   to three times, with a fresh repair budget. Every attempt counts toward the
   call limit.
 
-Plans frozen by an earlier engine version fail on every command with an
-explicit message. Freeze a new plan in a new job directory.
+Start and resume require the frozen engine hashes. A completed batch with a
+readable plan and verified outputs can still supply a new summary run after
+an engine update. Unsupported plan schema versions fail explicitly.
+
+## Optimized requests
+
+Batch and summary plans default to `--request-mode baseline`. To try the
+optimized layout, add `--request-mode optimized` to `plan` or `summary plan`,
+or choose **Advanced → Model requests → Optimized** on the corresponding
+setup form. The Python services accept `request_mode="optimized"`. Each
+plan freezes its choice independently. A change requires a new plan and
+approval. Group-note resolution keeps its separate baseline request.
+
+Optimized requests put fixed instructions first and compact the JSON sent
+to models. Source material, rolling notes, evidence, page mappings and
+repair data stay outside the reusable instructions. The order can affect
+judgments. Evaluate quality and reported usage on an approved comparison
+before changing defaults. No request warms the cache or continues a
+conversation across documents. No summary results are shared between runs.
+
+| Route | Optimized behavior |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | Append a private file of fixed instructions with `--append-system-prompt-file` and move changing system context with `--exclude-dynamic-system-prompt-sections`. Keep the default system guidance and send variable text on stdin. |
+| [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | Mark just the static system block with ephemeral `cache_control` for five minutes on supported models. Documents and images remain in the user message. |
+| [Codex CLI](https://developers.openai.com/codex/noninteractive/) | Keep a fresh ephemeral process and put the stable prefix before page mapping and request data on stdin. The CLI manages provider caching. |
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | Only on OpenAI's endpoint, selected earlier models such as GPT-5.5 get a stable `prompt_cache_key`. Listed GPT-5.6 and later models get explicit `prompt_cache_options` with one `prompt_cache_breakpoint` on the reusable text. Other IDs and compatible endpoints get the ordered prefix without cache parameters. |
+
+Use CLI versions that support the flags above. The Claude replacement
+prompt boundary is unnecessary because only fixed instructions are appended.
+CLI-managed context may still vary. The application requests no extended
+retention. Provider and account defaults still apply, including GPT-5.5's
+provider-defined retention.
+
+Providers decide eligibility. Claude 5.5 models require at least 512 tokens
+and [OpenAI's caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)
+lists 1,024 visible tokens for GPT-5.6 and later. Short stages may see no
+reuse. Neither route pads inputs. Five-minute Anthropic writes and standard
+30-minute OpenAI explicit writes can cost 1.25 times ordinary input.
+Cache hits, fewer subscription turns and net savings are unverified.
+See [model recording](docs/MODEL_RECORDING.md) for usage and audit fields.
 
 ## Model access
 
@@ -355,9 +393,9 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   `reasoning_effort` for GPT.
 - **Pages and documents.** A step that reads PDF pages attaches the requested
   pages as labelled page images, rendered as in subscription mode, at most 5
-  per GPT call and 20 per Claude call. A summary digest attaches its source
-  document. Requests carry the content itself: the local path of every input
-  file the prompt names is replaced before sending.
+  per GPT call and 20 per Claude call. Claude attaches the digest document
+  unless verified Markdown is supplied inline. The transport rewrites local
+  input references before adding any inline source bytes.
 - **Retries and limits.** A rate limit (HTTP 429) or transient server error
   (HTTP 5xx) waits for the provider's reported delay and is retried by the
   same rule as in subscription mode. Every attempt counts toward the
@@ -374,9 +412,8 @@ export OPENAI_BASE_URL=https://openrouter.ai/api/v1   # optional; OpenAI's API w
   the provider reports it, as OpenRouter does; otherwise it is unknown.
 
 `status` shows the modes in use as `model_access`. Switching modes, the base
-URL or a model ID needs a new plan. A plan that keeps both defaults records no
-model access settings, so it is identical to a plan frozen before model
-access existed. Resolving companion group notes (`group resolve`) still uses
+URL or a model ID needs a new plan. Baseline subscription plans omit
+model access settings. Resolving companion group notes (`group resolve`) still uses
 the subscription CLIs; in an API-only setup, use a `group` column in the
 source CSV instead.
 
@@ -452,6 +489,19 @@ of the batch plan. Both `digest` and `firm_page` use Claude by default.
 Choose the mode with `--claude-access` and, in API mode, set provider IDs
 with `--api-model`. The dashboard's new summary page can also give either
 stage a GPT model ([models per step](#models-per-step)).
+
+With optimized requests, a digest can take a hash-verified native Markdown
+document directly as UTF-8 text. Claude uses a single tool-free CLI turn
+when it fits. A larger document can still use the restricted Claude read
+or API attachment within the existing context and output reserves. PDFs
+and rendered HTML keep their existing routes. GPT digests require native
+Markdown that fits in one request. The terminal options are
+`--request-mode optimized --digest-gpt subscription` or
+`--request-mode optimized --digest-gpt api` (requires `OPENAI_API_KEY`).
+They select the default GPT model at the digest effort. The API option
+also accepts `--api-model digest=MODEL_ID`. Unsupported inputs fail before
+sending, without truncation or provider switching. Firm pages in either
+mode take their outlook periods from the sources and omit an unclear year.
 
 The plan runs offline and prints the summary plan hash, batch job ID, summary
 ID, and the frozen plan. The plan freezes the batch plan hash, the verified

@@ -25,6 +25,7 @@ from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter, Receipt
 from marketsrecon.batch_workers import EngineCall, PreparedItem
 from marketsrecon.csvio import read_csv
 from marketsrecon.llm import Runner
+from marketsrecon.model_access import request_settings
 from marketsrecon.recording import RecordingContext, attempt_index, content_hash, index_entry
 from marketsrecon.results import ModelRecordRef
 from marketsrecon.source_records import SourceRecords, parse_source_records
@@ -464,7 +465,8 @@ class UnitItem:
     def prepare(self, attempt: AttemptRecord) -> PreparedItem:
         root = _attempt_root(self.unit, attempt.attempt_id)
         loaded = _capture_sources(self.writer, root, self.sources)
-        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), "run")
+        context = RecordingContext(attempt.attempt_id, self.writer.path(root / "model-records"), "run",
+                                   request_settings=request_settings(self.plan.model_access))
         group_map = None if self.unit.group_id is None else dict.fromkeys(self.unit.source_ids, self.unit.group_id)
         call = EngineCall(_run_engine, {
             "sources": loaded, "run_id": attempt.attempt_id, "out_root": self.writer.path(root / "engine"),

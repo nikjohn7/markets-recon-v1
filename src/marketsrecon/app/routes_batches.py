@@ -41,7 +41,7 @@ from marketsrecon.batch_dispatch import read_calls
 from marketsrecon.batch_groups import GroupingRequest, read_grouping_request, verify_grouping
 from marketsrecon.batch_plan import GroupBinding, build_units
 from marketsrecon.batch_store import JobStore
-from marketsrecon.model_access import ANTHROPIC_KEY_ENV, OPENAI_KEY_ENV, ModelAccessError, normalize_base_url
+from marketsrecon.model_access import ANTHROPIC_KEY_ENV, OPENAI_KEY_ENV, REQUEST_MODES, ModelAccessError, normalize_base_url
 
 from marketsrecon.app import model_choice, service, validation, worker
 from marketsrecon.app.errors import BUSY_DETAIL, BUSY_TITLE, AppError, classify, invalid
@@ -512,6 +512,8 @@ def _save_choices(data_dir: DataDir, bid: str, form) -> None:
                       "Choose Results and spreadsheets or Results only.")
     claude = _choice(form, "claude_access", ACCESS_CHOICES, modes["claude"], "Choose Subscription or API.")
     gpt = _choice(form, "gpt_access", ACCESS_CHOICES, modes["gpt"], "Choose Subscription or API.")
+    request_mode = _choice(form, "request_mode", REQUEST_MODES, record.get("request_mode", "baseline"),
+                           "Choose baseline or optimized requests.")
     name, name_auto = record.get("name", ""), bool(record.get("name_auto"))
     submitted = form.get("name")
     if isinstance(submitted, str) and submitted.strip() and submitted.strip() != name:
@@ -522,6 +524,7 @@ def _save_choices(data_dir: DataDir, bid: str, form) -> None:
     with data_dir.edit_batch(bid) as entry:
         entry["name"], entry["name_auto"] = name, name_auto
         entry["outputs"] = outputs
+        entry["request_mode"] = request_mode
         entry["model_access"] = {"claude": claude, "gpt": gpt}
         entry["models"] = {"steps": steps}
 

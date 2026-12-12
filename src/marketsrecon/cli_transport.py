@@ -9,10 +9,11 @@ and uses the reviewed flags for its engine and route:
   a scoped copy of the PDF in which the requested pages are visible at their
   physical positions. The prompt names the copy instead of the original.
 - ``page_images`` (Codex): the same calls attach labelled page images, which
-  are the only files in the working folder. The prompt starts with a notice
+  are the only files in the working folder. The variable text starts with a notice
   that maps images to physical page numbers.
 - ``document_read`` (Claude): a summary digest may read only a private copy of
   its whole native document.
+- ``document_text``: a verified native Markdown digest fits directly in the prompt.
 
 Page routes copy the PDF privately, check it against the hash the call
 recorded, and attach the requested pages in ascending order.
@@ -36,19 +37,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from marketsrecon import llm_watchdog, page_render
+from marketsrecon import claude_cache, llm_watchdog, page_render
 from marketsrecon.page_render import IMAGE_MAX_PAGES
 from marketsrecon.recording import VisualPdfRequest
 from marketsrecon.transport_inputs import (
     CLAUDE_COMPACTION,
     CODEX_OUTPUT_RESERVE,
+    MARKDOWN_REFERENCE,
     READ_OUTPUT_TOKENS,
+    STDIN_BYTES,
     TEXT_OUTPUT_TOKENS,
     AccessStop,
     CallRejected,
     TransportStop,
+    append_markdown,
     claude_size,
     codex_size,
+    markdown_size,
     private_copy,
     recorded_pdf,
     stdin_bytes,
@@ -146,6 +151,26 @@ class TransportRequest:
     inputs: Mapping[str, Any] = field(default_factory=dict)
     memory: str | None = None
     repair: tuple[str, str] | None = None  # (previous response, validation error)
+    reusable: str = ""
+    native_markdown: bool = False
+
+    @property
+    def dynamic(self) -> str:
+        if not self.prompt.startswith(self.reusable):
+            raise TransportStop("The reusable instructions differ from the request prefix")
+        return self.prompt[len(self.reusable):]
+
+    def text_sizes(self, route: str) -> tuple[int, int | None]:
+        """Bound inline bytes once and retain the document-read output reserve."""
+        size = stdin_bytes(self.prompt)
+        if route == "document_text":
+            return markdown_size(size, _document_bytes(self.document_read)), 0
+        if route == "document_read":
+            return size, _document_bytes(self.document_read)
+        return size, None
+
+    def inline_prompt(self, prompt: str, facts: dict) -> str:
+        return append_markdown(prompt, self.document_read, self.input_file_hashes, facts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +265,11 @@ def _document_bytes(path: Path) -> int:
 def request_route(request: TransportRequest) -> str:
     """The delivery route a request needs: text, a page route, or a whole-document read."""
     if request.document_read is not None:
+        if request.reusable and request.native_markdown and request.stage == "digest":
+            # Screen the whole prompt conservatively, including Claude's separate instructions.
+            size = markdown_size(stdin_bytes(request.prompt), _document_bytes(request.document_read))
+            if request.engine == "codex" or size <= STDIN_BYTES:
+                return "document_text"
         return "document_read"
     visual = request.visual_pdf
     if visual is not None and visual.page_scope_complete and visual.requested_pages:
@@ -300,11 +330,14 @@ def screen_request(request: TransportRequest, route: str) -> None:
         previous, error = request.repair
         if _json_bytes(previous) > REPAIR_RESPONSE_BYTES or _json_bytes(error) > REPAIR_ERROR_BYTES:
             raise TransportStop("repair request exceeds its payload limit")
-    if route != "document_read" and request.memory is not None and len(request.memory.encode("utf-8")) > LEDGER_BYTES:
+    if (route not in ("document_read", "document_text") and request.memory is not None
+            and len(request.memory.encode("utf-8")) > LEDGER_BYTES):
         raise CallRejected("source ledger exceeds the byte limit")
 
 
-def claude_command(binary: str, request: TransportRequest, read_path: str | None) -> list[str]:
+def claude_command(
+    binary: str, request: TransportRequest, read_path: str | None, files: Path | None = None,
+) -> list[str]:
     if read_path is None:
         tools, turns = ["--tools", ""], TEXT_TURNS
     else:
@@ -318,6 +351,7 @@ def claude_command(binary: str, request: TransportRequest, read_path: str | None
                "--settings", settings, "--disallowedTools", "mcp__*", "--safe-mode", "--disable-slash-commands",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence",
                "--max-turns", str(turns), "--input-format", "text", "--autocompact", str(CLAUDE_COMPACTION)]
+    command.extend(claude_cache.cli_options(files, request.reusable))
     return llm_watchdog.streaming_command(command, engine="claude")
 
 
@@ -496,18 +530,16 @@ class CliTransport:
         if engine == "codex":
             self._check_codex_home()
         screen_request(request, route)
-        prompt_bytes = stdin_bytes(request.prompt)
+        prompt_bytes, document = request.text_sizes(route)
         pages = len(attached_pages(request.visual_pdf)) if route in ("scoped_pdf", "page_images") else 0
         if route == "page_images" and pages > IMAGE_MAX_PAGES:
             raise CallRejected(f"Codex page images exceed {IMAGE_MAX_PAGES} pages")
-        if engine == "claude" and route == "document_read":
-            claude_size(prompt_bytes, 0, document_bytes=_document_bytes(request.document_read))
-        elif engine == "claude":
-            claude_size(prompt_bytes, pages)
+        if engine == "claude":
+            claude_size(prompt_bytes, pages, document_bytes=document)
         else:
             codex_size(prompt_bytes, pages, 0)
         binary = self.binaries[engine]
-        argv = (claude_command(binary, request, "/" + "x" * 64 if route != "text" else None)
+        argv = (claude_command(binary, request, "/" + "x" * 64 if route in ("document_read", "scoped_pdf") else None)
                 if engine == "claude" else codex_command(binary, request, tuple("x" * 25 for _ in range(pages))))
         self._check_argv(argv, self._environment(engine, route))
 
@@ -574,7 +606,7 @@ class CliTransport:
         try:
             if request.engine == "claude":
                 checked = check_claude_output(completed.stdout or "", request.model,
-                                              TEXT_TURNS if route == "text" else READ_TURNS,
+                                              TEXT_TURNS if route in ("text", "document_text") else READ_TURNS,
                                               facts["output_token_limit"])
             else:
                 checked = check_codex_output(completed.stdout or "", completed.stderr or "", request.model)
@@ -585,7 +617,8 @@ class CliTransport:
         return None
 
     def _prepare_claude(self, request, route, files, facts) -> tuple[list[str], str]:
-        binary, prompt = self.binaries["claude"], request.prompt
+        binary, prompt = self.binaries["claude"], request.dynamic
+        prefix_bytes = stdin_bytes(request.reusable)
         read_path = None
         if route == "scoped_pdf":
             visual = request.visual_pdf
@@ -599,7 +632,7 @@ class CliTransport:
             facts["attached_pages"] = list(pages)
             read_path = str(scoped)
             prompt = rewrite_path(prompt, visual.pdf_path, read_path)
-            size = claude_size(stdin_bytes(prompt), len(pages))
+            size = claude_size(prefix_bytes + stdin_bytes(prompt), len(pages))
             size["request_bytes"] = 6 * size["stdin_bytes"] + (4 * scoped.stat().st_size + 2) // 3 + 200_000
             if size["request_bytes"] > API_REQUEST_BYTES:
                 raise CallRejected("scoped PDF request exceeds the provider request size limit")
@@ -609,11 +642,17 @@ class CliTransport:
             facts["document_sha256"] = private_copy(original, copy, request.input_file_hashes)
             read_path = str(copy)
             prompt = rewrite_path(prompt, original, read_path)
-            size = claude_size(stdin_bytes(prompt), 0, document_bytes=copy.stat().st_size)
+            size = claude_size(prefix_bytes + stdin_bytes(prompt), 0, document_bytes=copy.stat().st_size)
+        elif route == "document_text":
+            prompt = request.inline_prompt(rewrite_path(prompt, request.document_read, MARKDOWN_REFERENCE), facts)
+            size = claude_size(prefix_bytes + stdin_bytes(prompt), 0, document_bytes=0)
         else:
-            size = claude_size(stdin_bytes(prompt), 0)
+            size = claude_size(prefix_bytes + stdin_bytes(prompt), 0)
+        if request.reusable:
+            facts["prompt_transport"] = "append_system_file_and_stdin"
+            size.update(stdin_bytes=stdin_bytes(prompt), system_bytes=prefix_bytes)
         facts["request_size"] = size
-        return claude_command(binary, request, read_path), prompt
+        return claude_command(binary, request, read_path, files), prompt
 
     def _prepare_codex(self, request, route, files, cwd, facts) -> tuple[list[str], str]:
         names: tuple[str, ...] = ()
@@ -642,7 +681,10 @@ class CliTransport:
             facts["images"] = [{"name": image.path.name, "page": image.page, "sha256": image.sha256,
                                 "width": image.width, "height": image.height, "bytes": image.bytes}
                                for image in rendered]
-            prompt = codex_image_prompt(prompt, visual.pdf_path, pages)
+            prompt = request.reusable + codex_image_prompt(request.dynamic, visual.pdf_path, pages)
+        elif route == "document_text":
+            dynamic = rewrite_path(request.dynamic, request.document_read, MARKDOWN_REFERENCE)
+            prompt = request.reusable + request.inline_prompt(dynamic, facts)
         facts["request_size"] = codex_size(stdin_bytes(prompt), len(pages), image_bytes)
         return codex_command(self.binaries["codex"], request, names), prompt
 
