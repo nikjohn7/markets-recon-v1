@@ -1,22 +1,21 @@
-/* Batch overview: plan panel grid, counts, resume form. Tokens come from app.css. */
+/* Batch overview: review grid, counts, resume and continue forms, Advanced, delete and
+   Technical details. Tokens come from app.css. */
 
 .ov-plan-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--space-xl);
   align-items: start;
 }
 
 .ov-plan-grid .dl--wide,
+.ov-technical .dl--wide,
 .dialog .dl--wide { row-gap: var(--space-sm); }
 
 .block-detail { display: block; font-size: 12px; line-height: 16px; }
 
-.ov-limit { align-items: baseline; }
-
-.ov-stages > summary .icon { transition: transform 150ms ease; }
-.ov-stages[open] > summary .icon,
 .details[open] > summary .icon { transform: rotate(180deg); }
+.details > summary .icon { transition: transform 150ms ease; }
 
 .ov-counts {
   display: flex;
@@ -29,6 +28,16 @@
 .ov-counts .stat { min-width: 64px; max-width: 220px; }
 
 .ov-resume-form { align-items: flex-end; flex-wrap: wrap; }
+
+.ov-advanced { padding-top: var(--space-sm); }
+
+.ov-delete {
+  padding-top: var(--space-lg);
+  border-top: 1px solid var(--outline-variant);
+}
+
+
+.ov-technical { padding-bottom: var(--space-lg); }
 
 @media (max-width: 960px) {
   .ov-plan-grid { grid-template-columns: minmax(0, 1fr); }

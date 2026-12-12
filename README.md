@@ -21,12 +21,10 @@ use PDF utilities or a Playwright browser when installed.
 
 ## Run the dashboard
 
-The dashboard is a small web app over the same batch and summary services.
-One operator can create a batch from uploaded files, review and approve its
-plan, watch progress, stop and resume it, read results with their evidence,
-see failures, run summaries, and download every output. Set `DATA_DIR` to a
-private folder outside the checkout. It holds uploads, job directories,
-approvals, background run records and a small JSON batch registry.
+The dashboard is a small web app over the same batch and summary services,
+written for users who do not use a terminal. Set `DATA_DIR` to a private
+folder outside the checkout. It holds uploads, job directories, approvals,
+background run records and a small JSON batch registry.
 
 ```sh
 .venv/bin/python -m marketsrecon.app --data-dir "$DATA_DIR"
@@ -35,20 +33,54 @@ approvals, background run records and a small JSON batch registry.
 Open `http://127.0.0.1:8000`. The app listens on localhost by default and
 has no login, so keep it there or put it behind your own access control.
 `--host` and `--port` change the address. A request must name the listening
-host or a name given with `--allowed-host`. Start, resume, grouping and
-summary runs run in a background process that uses the batch service with
-the approved workers. Stopping a batch interrupts that process, as Ctrl-C
-does in a terminal, and the batch shows Interrupted until it is resumed.
-Pages read the service's own status, so restarting the app loses nothing.
-API keys for API model access are read from the app's environment and are
-never shown or stored. Results are read-only in the app. Record review
-decisions in the exported spreadsheet.
+host or a name given with `--allowed-host`. The home page links to a new
+batch, lists recent batches and summaries, shows which model access is ready
+(subscription CLI found, API key set), and explains the steps.
+
+1. **Upload.** Choose the CSV and every file it names in one go: select them
+   together, drop the folder, or upload one `.zip`. The CSV is found by its
+   type and files are matched to it by file name, so folders do not matter.
+   The batch name is optional; it defaults to the CSV's name and the date.
+   HTML pages are turned into PDFs once, at upload, with the engine's
+   print-to-PDF function (Playwright): an `.html` or `.htm` file named in
+   `pdf_file`, or uploaded with the same name as a row's Markdown file,
+   becomes that row's paired PDF, and an HTML file named in `local_file` is
+   read as a PDF source. The batch's intake records each rendering.
+2. **Check.** The check lists every problem by row in plain words, and each
+   step's model, starting from the recommended settings. Recommended
+   settings, All Claude and All GPT change the whole table at once, and each
+   row can still be changed. Access (subscription or API) is chosen per model
+   family in use.
+3. **Review and start.** One screen lists the documents, models, access and
+   rounds. Start writes the approval for the exact plan, with the
+   recommended safety cap on model requests (editable under Advanced), and
+   starts the run in a background process. "Documents processed at the same
+   time" sets the worker count (default 3). With subscription access the run
+   goes in rounds by default (36 documents per round): it pauses after each
+   round, the overview shows for example "Round 1 of 3 finished", and
+   Continue starts the next round. Results are combined once, after the last
+   round. API-only batches run straight through unless rounds are chosen.
+4. **Results.** Stop interrupts the background process, as Ctrl-C does in a
+   terminal, and Resume continues. Results, failures and outputs are
+   read-only; record review decisions in the exported spreadsheet. Summaries
+   start from one form: document summaries, firm summaries too, or both plus
+   a Word report.
+
+A batch, with its summaries, or a single summary can be deleted after a
+confirmation. Delete is refused while it runs. It removes that batch's
+folder in the data directory, or that summary's folder, approvals and run
+records, and the registry entry, and nothing else. The job ID, plan hash and
+run settings are listed under Technical details at the bottom of a batch's
+overview. Pages read the service's own status, so restarting the app loses
+nothing. API keys are read from the app's environment and are never shown or
+stored.
 
 ## Process a resumable batch
 
 Set `JOB_DIR` to an absolute path for a private working directory outside the
 checkout. Save the source CSV at `$JOB_DIR/intake/sources.csv`. Each row needs a
-local Markdown file. A paired PDF is optional. A blank `pdf_file` means no PDF
+local Markdown file, optionally paired with a PDF, or a local PDF, which is
+read as a PDF source and takes no `pdf_file`. A blank `pdf_file` means no PDF
 was supplied. A filled `pdf_file` must resolve to a file. Relative `local_file`
 and `pdf_file` paths resolve against the source CSV's directory, even when the
 command runs from another directory. A URL is retained for citation.
@@ -151,6 +183,14 @@ new unit starts; units already running finish and keep their checkpoints,
 and the command then reports the failure. Ctrl-C, or stopping the command's
 process, stops every worker, and each interrupted unit restarts in a new
 attempt on resume.
+
+To stay within a subscription's usage limits, add `--documents-per-round N`
+to `start`. The command then processes the first round of units, at most N
+documents in manifest order (a companion group is never split), and stops
+with the job `interrupted` and the error `Paused between rounds: round 1 of
+M finished`. Run `resume` with the same option for each next round.
+Reconciliation and export run once, after the last round. A `resume`
+without the option processes every remaining unit.
 
 Run status in another terminal to inspect progress offline. Its JSON shows
 job and per-source status, attempts, completed outputs, review status, output
@@ -442,6 +482,14 @@ at a time if the plan includes them. When the binder stage is selected, the
 service builds the binder once, after verifying every firm page. Digest and
 firm page attempts record the worker count, and summary status shows it as
 `workers`.
+
+To stay within a subscription's usage limits, add `--documents-per-round N`
+to `start`. The command then processes the first round of units, at most N
+documents in manifest order (a companion group is never split), and stops
+with the job `interrupted` and the error `Paused between rounds: round 1 of
+M finished`. Run `resume` with the same option for each next round.
+Reconciliation and export run once, after the last round. A `resume`
+without the option processes every remaining unit.
 
 Run status in another terminal to inspect progress offline. Its JSON shows
 the summary state and output readiness, the selected stages, each stage's

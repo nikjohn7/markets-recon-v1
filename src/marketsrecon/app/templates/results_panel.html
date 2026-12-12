@@ -76,11 +76,16 @@
     </section>
   </div>
   <footer class="results-panel__footer stack stack--md">
-    <dl class="dl dl--wide">
-      <dt>Result ID</dt><dd class="mono break-all">{{ panel.result_id }}</dd>
-      <dt>Version</dt><dd class="mono break-all">{{ panel.result_version }}</dd>
-    </dl>
-    <div>{{ ui.copy_button(panel.result_id, "Copy result ID") }}</div>
     {{ ui.banner("info", read_only_note) }}
+    <details class="details">
+      <summary>{{ ui.icon("expand_more") }}<span>Technical details</span></summary>
+      <div class="stack stack--sm mt-sm">
+        <dl class="dl dl--wide">
+          <dt>Result ID</dt><dd class="mono break-all">{{ panel.result_id }}</dd>
+          <dt>Version</dt><dd class="mono break-all">{{ panel.result_version }}</dd>
+        </dl>
+        <div>{{ ui.copy_button(panel.result_id, "Copy result ID") }}</div>
+      </div>
+    </details>
   </footer>
 </aside>

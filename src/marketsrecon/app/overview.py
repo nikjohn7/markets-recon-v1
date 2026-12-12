@@ -25,14 +25,14 @@ from marketsrecon.app.formatting import (
 from marketsrecon.app.service import FAILED, FINISHED, NEUTRAL, RUNNING, SEALED, BatchView
 from marketsrecon.app.storage import DataDir
 
-# Call stages -> the Step column's words.
+# Call stages -> the Step column's words (the models table's step names).
 STEP_LABELS = {
-    "analyze": "Analyze", "checker": "Check", "arbiter": "Arbiter", "visual_verifier": "Visual check",
-    "shared_evidence": "Evidence gate", "evidence": "Evidence gate",
+    "analyze": "Find views", "checker": "Check", "arbiter": "Settle conflicts", "visual_verifier": "Check pages",
+    "shared_evidence": "Confirm evidence", "evidence": "Confirm evidence",
 }
 # Unit states, in filter order, with their chip label and colour.
 UNIT_STATES = {
-    "done": ("Done", FINISHED), "running": ("Running", RUNNING), "queued": ("Queued", NEUTRAL),
+    "done": ("Done", FINISHED), "running": ("Running", RUNNING), "queued": ("Waiting", NEUTRAL),
     "interrupted": ("Interrupted", NEUTRAL), "failed": ("Failed", FAILED),
 }
 FAMILIES = {"claude": "Claude", "codex": "GPT"}
@@ -78,6 +78,14 @@ class StageRow:
     model: str
     effort: str
 
+    @property
+    def model_label(self) -> str:
+        return model_choice.model_label(self.model)
+
+    @property
+    def effort_label(self) -> str:
+        return model_choice.effort_label(self.effort)
+
 
 @dataclass(frozen=True)
 class PlanUnit:
@@ -86,6 +94,7 @@ class PlanUnit:
     documents: str
     date: str
     pdf: str
+    count: int = 1
 
 
 def stage_rows(frozen: BatchPlan, access: dict, grouper: ModelSettings | None = None) -> list[StageRow]:
@@ -104,17 +113,14 @@ def stage_rows(frozen: BatchPlan, access: dict, grouper: ModelSettings | None = 
         model = api_models.get(stage, values.model) if mode == "api" else values.model
         return StageRow(label, family, model, values.effort)
 
-    rows = [row("Analyze", "analyze"), row("Check", "checker"), row("Arbiter", "arbiter"),
-            row("Quote visual check", "quote_visual")]
-    if "qualifier" in Path(settings.analyze_prompt).name:
-        rows.append(row("Qualifier visual check", "quote_visual"))
+    rows = [row(model_choice.label(stage), stage) for stage in ("analyze", "checker", "arbiter", "quote_visual")]
     if settings.evidence_gate:
-        rows.append(row("Evidence gate", "evidence"))
+        rows.append(row(model_choice.label("evidence"), "evidence"))
     if settings.reconcile_calls_model and "reconcile" in frozen.outputs:
-        rows.append(row("Reconcile (near-leaf)", "reconcile"))
+        rows.append(row(model_choice.label("reconcile"), "reconcile"))
     if grouper is not None:
-        rows.append(StageRow("Group resolution", FAMILIES.get(grouper.engine, grouper.engine), grouper.model,
-                             grouper.effort))
+        rows.append(StageRow(model_choice.label(model_choice.GROUPER), FAMILIES.get(grouper.engine, grouper.engine),
+                             grouper.model, grouper.effort))
     return rows
 
 
@@ -127,13 +133,13 @@ def plan_units(frozen: BatchPlan) -> list[PlanUnit]:
         first = members[0]
         if len(members) > 1:
             titles = "; ".join(member.source for member in members)
-            documents = f"Group: {len(members)} documents ({titles})"
-            pdfs = sum(member.pdf_file is not None for member in members)
+            documents = f"Read together: {titles}"
+            pdfs = sum(member.pdf_file is not None or member.pdf_only for member in members)
             pdf = "Yes" if pdfs == len(members) else "No" if pdfs == 0 else f"{pdfs} of {len(members)}"
         else:
             documents = first.source
-            pdf = "Yes" if first.pdf_file is not None else "No"
-        rows.append(PlanUnit(unit.unit_id, first.firm, documents, source_date(first.date), pdf))
+            pdf = "Yes" if first.pdf_file is not None or first.pdf_only else "No"
+        rows.append(PlanUnit(unit.unit_id, first.firm, documents, source_date(first.date), pdf, len(members)))
     return rows
 
 
@@ -145,16 +151,12 @@ def plan_panel(frozen: BatchPlan, view: BatchView, grouper: ModelSettings | None
     sources = frozen.manifest.sources
     grouped = [unit for unit in frozen.units if len(unit.source_ids) > 1]
     grouped_documents = sum(len(unit.source_ids) for unit in grouped)
-    pdfs = sum(source.pdf_file is not None for source in sources)
-    scope_detail = (
-        f"{plural(len(sources) - grouped_documents, 'standalone document')}, "
-        f"{plural(len(grouped), 'companion group')} ({plural(grouped_documents, 'document')}) · "
-        f"{plural(len({source.firm for source in sources}), 'firm')}"
-    )
-    files_detail = f"{plural(len(sources), 'Markdown file')}, {plural(pdfs, 'PDF')}"
-    if pdfs < len(sources):
-        missing = len(sources) - pdfs
-        files_detail += f" ({plural(missing, 'row')} {'has' if missing == 1 else 'have'} no PDF)"
+    pdfs = sum(source.pdf_file is not None or source.pdf_only for source in sources)
+    firms = len({source.firm for source in sources})
+    scope_detail = f"{plural(len(sources), 'document')} from {plural(firms, 'firm')}"
+    if grouped:
+        scope_detail += f", including {plural(len(grouped), 'group')} of documents read together"
+    files_detail = f"{fmt_int(pdfs)} of {fmt_int(len(sources))} with a PDF"
     grouping = None
     if frozen.grouping is not None:
         binding = frozen.grouping
@@ -171,6 +173,7 @@ def plan_panel(frozen: BatchPlan, view: BatchView, grouper: ModelSettings | None
         "scope_detail": scope_detail, "source_csv": frozen.manifest.source_csv.path.name,
         "rows": len(sources), "files_detail": files_detail, "grouping": grouping, "companion_groups": len(grouped),
         "outputs": outputs_label(frozen.outputs), "proposed_call_limit": frozen.proposed_call_limit,
+        "firms": firms,
         "reconcile_call_allowance": frozen.reconcile_call_allowance, "stages": stage_rows(frozen, access, grouper),
         "differs": model_choice.batch_differs(frozen, grouper), "differs_line": model_choice.DIFFERS,
         "families": model_choice.plan_families(frozen.stage_engines),
@@ -179,13 +182,29 @@ def plan_panel(frozen: BatchPlan, view: BatchView, grouper: ModelSettings | None
     }
 
 
-def approval_summary(panel: dict, call_limit: object, workers: object) -> str:
-    """"98 units (104 documents). Call limit 6,000. Claude: Subscription. GPT: API. Workers: 3." """
-    try:
-        limit = fmt_int(int(str(call_limit).replace(",", "").strip()))
-    except (TypeError, ValueError):
-        limit = DASH
-    return f"{panel['units_text']}. Call limit {limit}. {panel['access_line']} Workers: {workers}."
+def technical_details(data: DataDir, bid: str, record: dict, status: BatchStatus, view: BatchView,
+                      panel: dict) -> list[tuple[str, str]]:
+    """(label, value) pairs for the collapsed Technical details section: identifiers and run settings."""
+    frozen = status.plan
+    items = [
+        ("Batch ID", bid), ("Job ID", frozen.job_id), ("Plan hash", frozen.sha256),
+        ("Settings locked", fmt_datetime(record.get("frozen_at"))), ("Started", fmt_datetime(record.get("approved_at"))),
+        ("Documents processed at the same time (workers)", fmt_int(view.workers) if view.workers else DASH),
+        ("Documents per round", fmt_int(view.round_size) if view.round_size else "No rounds"),
+        ("Safety cap on model requests (call limit)", fmt_int(view.call_limit)),
+        ("Recommended safety cap (proposed call limit)", fmt_int(frozen.proposed_call_limit)),
+        ("Model requests used (calls)", fmt_int(view.calls_used)),
+        ("Groups of documents read together (units)", f"{fmt_int(len(frozen.units))} units"),
+    ]
+    if frozen.reconcile_call_allowance:
+        items.append(("Requests set aside to combine views (reconcile allowance)",
+                      fmt_int(frozen.reconcile_call_allowance)))
+    if frozen.grouping is not None:
+        items.append(("Grouping request hash", frozen.grouping.request_sha256))
+    access = view.model_access or {}
+    if access.get("gpt") == "api" and access.get("gpt_base_url"):
+        items.append(("GPT API address", str(access["gpt_base_url"])))
+    return items
 
 
 # --------------------------------------------------------------------------- #
@@ -349,19 +368,21 @@ def _stage_state(status: BatchStatus, view: BatchView, stage: str) -> str:
 
 
 def stepper(status: BatchStatus, view: BatchView, counts: dict[str, int]) -> list[tuple]:
-    """(name, chip label, chip colour) for Units, Reconcile and Export."""
+    """(name, chip label, chip colour) for reading the documents, combining results and the spreadsheets."""
     if counts["done"] == view.units and view.units:
         units = "done"
     elif view.running:
         units = "running" if counts["running"] or counts["done"] else "queued"
+    elif view.cause == "round":
+        units = "queued"
     elif view.cause == "call_limit" or view.state == "interrupted":
         units = "interrupted"
     elif view.state == "failed":
         units = "failed" if counts["failed"] else "interrupted"
     else:
         units = "queued"
-    stages = [("Units", *UNIT_STATES[units])]
-    for name, stage in (("Reconcile", "reconcile"), ("Export", "export")):
+    stages = [("Read documents", *UNIT_STATES[units])]
+    for name, stage in (("Combine results", "reconcile"), ("Make spreadsheets", "export")):
         if stage not in view.outputs:
             stages.append((name, None, None))
             continue
@@ -450,7 +471,7 @@ def run_time_line(spans: list[tuple[datetime, datetime]], fallback: float | None
     if not spans:
         if fallback is None:
             return f"Run time {DASH}"
-        return f"Run time {fmt_duration(fallback)} (sum of attempt times)"
+        return f"Run time {fmt_duration(fallback)}"
     total = sum(((end - start).total_seconds() for start, end in spans), 0.0)
     days = {moment.astimezone().date() for span in spans for moment in span}
     clock = fmt_time if len(days) == 1 else fmt_datetime
@@ -465,30 +486,33 @@ def run_time_line(spans: list[tuple[datetime, datetime]], fallback: float | None
 
 
 def calls_line(view: BatchView) -> str:
-    return f"{fmt_int(view.calls_used)} of {fmt_int(view.call_limit)} calls used"
+    """"1,412 of 6,000 model requests used" (Technical details and the stop dialog's support line)."""
+    return f"{fmt_int(view.calls_used)} of {fmt_int(view.call_limit)} model requests used"
+
+
+def bar_label(view: BatchView) -> str:
+    return f"{fmt_int(view.documents_done)} of {fmt_int(view.documents)} documents"
 
 
 def live_line(view: BatchView) -> str:
-    """"61 of 98 units done · 3 documents failed · 1,412 of 6,000 calls used" """
-    line = f"{fmt_int(view.units_done)} of {fmt_int(view.units)} units done"
+    """"Round 2 of 3 · 61 of 98 documents done · 3 documents failed" """
+    line = f"{fmt_int(view.documents_done)} of {fmt_int(view.documents)} documents done"
+    if view.round_line and view.cause != "round":
+        line = f"{view.round_line} · {line}"
     if view.failed_documents:
         line += f" · {plural(view.failed_documents, 'document')} failed"
-    return f"{line} · {calls_line(view)}"
+    return line
 
 
 def running_meta(data: DataDir, bid: str, view: BatchView) -> str:
-    """"Elapsed 1 h 52 min (started 09:12) · Workers: 3" from the live run's start time."""
+    """"Elapsed 1 h 52 min (started 09:12)" from the live run's start time."""
     run = worker.live_run(data, bid, operations=worker.BATCH_OPERATIONS)
     started = run.get("started_at") if run else None
-    parts = []
-    if started:
-        parts.append(f"Elapsed {fmt_duration(elapsed(started))} (started {fmt_time(started)})")
-    parts.append(f"Workers: {fmt_int(view.workers) if view.workers else DASH}")
-    return " · ".join(parts)
+    return f"Elapsed {fmt_duration(elapsed(started))} (started {fmt_time(started)})" if started else ""
 
 
 def stopped_meta(data: DataDir, bid: str, record: dict, status: BatchStatus, view: BatchView) -> str:
-    """"Ran 3 h 11 min over 2 runs · Workers: 3" for Interrupted and Failed."""
+    """"Ran 3 h 11 min over 2 runs" for Interrupted, Paused and Failed."""
     spans = run_spans(data, bid, record, status, view)
     parts = []
     if view.state == "failed" and view.cause != "call_limit":
@@ -499,8 +523,7 @@ def stopped_meta(data: DataDir, bid: str, record: dict, status: BatchStatus, vie
         parts.append(f"Ran {fmt_duration(total)}{runs}")
     else:
         seconds = run_time(status, view)
-        parts.append(f"Ran {fmt_duration(seconds)} (sum of attempt times)" if seconds is not None else f"Ran {DASH}")
-    parts.append(f"Workers: {fmt_int(view.workers) if view.workers else DASH}")
+        parts.append(f"Ran {fmt_duration(seconds)}" if seconds is not None else f"Ran {DASH}")
     return " · ".join(parts)
 
 
@@ -548,25 +571,26 @@ def finished_summary(view: BatchView, results: rc.ResultsFile | None, failed_sou
 
 
 def page_state(view: BatchView) -> str:
-    """awaiting | running | interrupted | failed | finished."""
+    """awaiting | running | paused | interrupted | failed | finished."""
     if view.running:
         return "running"
     if view.state == "queued":
         return "awaiting"
     if view.outputs_ready or view.state in {"completed", "partially_failed"}:
         return "finished"
+    if view.cause == "round":
+        return "paused"
     if view.state == "interrupted" or view.cause == "call_limit":
         return "interrupted"
     return "failed"
 
 
 def interrupted_detail(view: BatchView, counts: dict[str, int]) -> str:
-    """"61 of 98 units are done and kept. 3 interrupted units and 34 queued units run when you resume." """
-    text = f"{fmt_int(counts['done'])} of {fmt_int(view.units)} units are done and kept."
-    rerun = [plural(counts[state], f"{state} unit") for state in ("interrupted", "failed", "queued") if counts[state]]
-    if rerun:
-        text += f" {' and '.join(rerun) if len(rerun) <= 2 else ', '.join(rerun[:-1]) + ' and ' + rerun[-1]}"
-        text += " run when you resume."
+    """"61 of 98 documents are done and kept. The other 37 run when you resume." """
+    text = f"{fmt_int(view.documents_done)} of {fmt_int(view.documents)} documents are done and kept."
+    rest = view.documents - view.documents_done
+    if rest:
+        text += f" The other {fmt_int(rest)} run when you resume."
     return text
 
 
@@ -576,6 +600,7 @@ def progress_json(data: DataDir, bid: str, status: BatchStatus | None, view: Bat
     payload = {
         "state": state, "label": view.label, "colour": view.colour, "running": view.running,
         "line": view.line, "units_done": view.units_done, "units_total": view.units,
+        "documents_done": view.documents_done, "documents_total": view.documents,
         "failed_documents": view.failed_documents, "calls_used": view.calls_used, "call_limit": view.call_limit,
         "calls_remaining": view.calls_remaining, "workers": view.workers,
     }
@@ -585,8 +610,8 @@ def progress_json(data: DataDir, bid: str, status: BatchStatus | None, view: Bat
     counts = unit_counts(rows)
     payload.update({
         "live_line": live_line(view),
-        "bar_label": f"{fmt_int(view.units_done)} of {fmt_int(view.units)} units",
-        "percent": round(100.0 * view.units_done / view.units, 1) if view.units else 0.0,
+        "bar_label": bar_label(view),
+        "percent": round(100.0 * view.documents_done / view.documents, 1) if view.documents else 0.0,
         "meta": running_meta(data, bid, view) if view.running else None,
         "counts": counts,
         "stages": [{"name": name, "label": label, "colour": colour} for name, label, colour in stepper(status, view, counts)],

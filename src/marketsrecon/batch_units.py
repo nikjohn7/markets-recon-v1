@@ -396,11 +396,13 @@ def _validate_outputs(
 
     for source in sources:
         record = documents.get(source.source_id)
-        pdf_hash = source.pdf_file.sha256 if source.pdf_file else None
+        # A PDF source's typed record names the PDF itself as its PDF.
+        pdf_hash = source.pdf_file.sha256 if source.pdf_file else source.local_file.sha256 if source.pdf_only else None
         if record is not None and (
             record.firm, record.title, record.url, record.source_type,
             record.source_sha256, record.pdf_sha256, record.group_id,
-        ) != (source.firm, source.source, source.url, "md", source.local_file.sha256, pdf_hash, unit.group_id):
+        ) != (source.firm, source.source, source.url, source.engine_source().source_type, source.local_file.sha256,
+              pdf_hash, unit.group_id):
             raise BatchError(f"Typed source record differs from frozen source: {source.source_id}")
         if record is not None:
             source_work = work_dir / source.source_id

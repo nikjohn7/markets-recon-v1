@@ -34,8 +34,15 @@ RESULTS_FILE = Path("reconciled") / "results.json"
 EXPORTS_DIR = Path("exports")
 FAILURES_STEM = "failures-client"
 
-STAGE_LABELS = {"digests": "Source digests", "firm_pages": "Firm pages", "binder": "Word binder"}
-THROUGH_LABELS = {"digests": "Source digests", "firm-pages": "Firm pages", "binder": "Word binder"}
+STAGE_LABELS = {"digests": "Document summaries", "firm_pages": "Firm summaries", "binder": "Word report"}
+THROUGH_LABELS = {"digests": "Document summaries", "firm-pages": "Document and firm summaries",
+                  "binder": "Document and firm summaries, plus a Word report"}
+# (value, label, one-line explanation) of the summary form's choice.
+THROUGH_CHOICES = (
+    ("digests", THROUGH_LABELS["digests"], "A short summary of each document, from its checked results."),
+    ("firm-pages", THROUGH_LABELS["firm-pages"], "Also one page per firm that brings its documents together."),
+    ("binder", THROUGH_LABELS["binder"], "Also one Word document with every firm's page and links to the sources."),
+)
 STAGE_STATUS = {
     "queued": ("Queued", service.NEUTRAL),
     "running": ("Running", service.RUNNING),
@@ -44,9 +51,7 @@ STAGE_STATUS = {
     "completed": ("Done", service.FINISHED),
 }
 ENGINE_FAMILIES = {"claude": "Claude", "codex": "GPT"}
-SUMMARY_ID_RULE = ("Lowercase letters, digits and hyphens, up to 63 characters. Starts with a letter or digit. "
-                   "A batch can have several summary IDs.")
-FORMAT_MARKDOWN = "Format Markdown (bullets, subheadings, code)"
+FORMAT_MARKDOWN = "Bullets, subheadings and code formatted"
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -280,7 +285,10 @@ class SummaryRun:
 
     @property
     def through(self) -> str:
-        return STAGE_LABELS[self.plan.stages[-1]] if self.plan else "—"
+        if not self.plan:
+            return "—"
+        last = self.plan.stages[-1]
+        return THROUGH_LABELS["binder" if last == "binder" else "firm-pages" if last == "firm_pages" else "digests"]
 
     @property
     def binder_title(self) -> str | None:
@@ -317,11 +325,11 @@ class SummaryRun:
     def expected_outputs(self) -> str:
         if not self.plan:
             return "—"
-        parts = [plural(len(self.plan.sources), "source digest")]
+        parts = [plural(len(self.plan.sources), "document summary", "document summaries")]
         if "firm_pages" in self.plan.stages:
-            parts.append(plural(len(self.plan.firms), "firm page"))
+            parts.append(plural(len(self.plan.firms), "firm summary", "firm summaries"))
         if "binder" in self.plan.stages:
-            parts.append("1 Word binder")
+            parts.append("1 Word report")
         return ", ".join(parts)
 
     @property
@@ -329,11 +337,12 @@ class SummaryRun:
         if not self.plan:
             return []
         api = dict(self.plan.model_access.api_models) if self.plan.model_access else {}
-        rows = [("Source digests", self.plan.settings.digest, api.get("digest"))]
+        rows = [(model_choice.label("digest"), self.plan.settings.digest, api.get("digest"))]
         if self.plan.settings.firm_page is not None:
-            rows.append(("Firm pages", self.plan.settings.firm_page, api.get("firm_page")))
-        return [(label, ENGINE_FAMILIES.get(settings.engine, settings.engine), api_model or settings.model,
-                 settings.effort) for label, settings, api_model in rows]
+            rows.append((model_choice.label("firm_page"), self.plan.settings.firm_page, api.get("firm_page")))
+        return [(label, ENGINE_FAMILIES.get(settings.engine, settings.engine),
+                 model_choice.model_label(api_model or settings.model), model_choice.effort_label(settings.effort))
+                for label, settings, api_model in rows]
 
     # Progress ----------------------------------------------------------- #
 
@@ -354,7 +363,7 @@ class SummaryRun:
 
     @property
     def calls(self) -> str:
-        """"297 of 846" (calls used of the approved limit); `—` before approval."""
+        """"297 of 846" (model requests used of the safety cap); `—` before Start."""
         if not self.status or self.status.call_limit is None:
             return "—" if not self.status or not self.status.calls_used else f"{fmt_int(self.status.calls_used)} used"
         return f"{fmt_int(self.status.calls_used)} of {fmt_int(self.status.call_limit)}"
@@ -363,13 +372,13 @@ class SummaryRun:
     def calls_line(self) -> str | None:
         if not self.status or self.status.call_limit is None:
             return None
-        return f"{self.calls} calls used"
+        return f"{self.calls} model requests used"
 
     @property
     def remain_line(self) -> str | None:
         if not self.status or self.status.call_limit is None:
             return None
-        return "Resume uses the existing approval."
+        return "Resume picks up where the summary stopped."
 
     @property
     def done_at(self) -> str | None:
@@ -384,8 +393,8 @@ class SummaryRun:
     @property
     def keeps_line(self) -> str:
         done = [row.label for row in self.stages if row.completed and row.stage != "binder"]
-        kept = " and ".join(label.lower() for label in done) if done else "outputs"
-        return f"Verified {kept} are kept; unfinished work restarts in a new attempt."
+        kept = " and ".join(label.lower() for label in done) if done else "finished summaries"
+        return f"Finished {kept} are kept; unfinished ones start again."
 
     # Outputs ------------------------------------------------------------ #
 
@@ -402,22 +411,22 @@ class SummaryRun:
         pages = len(outputs.get("firm_pages", ())) or len(self.plan.firms)
         if outputs.get("binder"):
             rows.append(SummaryDownload(
-                "binder.docx", "Word binder", "binder.docx",
-                f"One Word document with {plural(pages, 'firm page')} and clickable source links.",
-                "Download", f"Download binder.docx for {self.sid}", mono=True))
+                "binder.docx", "Word report", "binder.docx",
+                f"One Word document with {plural(pages, 'firm summary', 'firm summaries')} and clickable source links.",
+                "Download", "Download the Word report", mono=True))
         if outputs.get("firm_pages"):
             count = len(outputs["firm_pages"])
             rows.append(SummaryDownload(
-                "firm-pages.zip", "Firm pages", f"{plural(count, 'Markdown file')}",
-                "One page per firm, the binder's source text." if self.has_binder else "One page per firm.",
-                "Download (ZIP)", f"Download firm pages for {self.sid} (ZIP of {plural(count, 'Markdown file')})"))
+                "firm-pages.zip", "Firm summaries", f"{plural(count, 'Markdown file')}",
+                "One page per firm; the Word report is made from these." if self.has_binder else "One page per firm.",
+                "Download (ZIP)", f"Download the firm summaries (ZIP of {plural(count, 'Markdown file')})"))
         if outputs.get("digests"):
             count = len(outputs["digests"])
             rows.append(SummaryDownload(
-                "digests.zip", "Source digests", f"{plural(count, 'JSON file')}",
-                "One machine-readable record per source. The firm pages are written from these; they are not "
-                "formatted for reading.",
-                "Download (ZIP)", f"Download source digests for {self.sid} (ZIP of {plural(count, 'JSON file')})"))
+                "digests.zip", "Document summaries", f"{plural(count, 'JSON file')}",
+                "One record per document, for software rather than reading. The firm summaries are written "
+                "from these.",
+                "Download (ZIP)", f"Download the document summaries (ZIP of {plural(count, 'JSON file')})"))
         return rows
 
     @property
@@ -425,17 +434,17 @@ class SummaryRun:
         if self.view is None:
             return "—"
         if self.view.stale:
-            return "None. Batch results changed; plan a new summary."
+            return "None. The batch results changed; start a new summary."
         if not self.downloadable:
             return "—"
         outputs = self.status.outputs
         parts = []
         if outputs.get("binder"):
-            parts.append("binder.docx")
+            parts.append("Word report")
         if outputs.get("firm_pages"):
-            parts.append(plural(len(outputs["firm_pages"]), "firm page"))
+            parts.append(plural(len(outputs["firm_pages"]), "firm summary", "firm summaries"))
         if outputs.get("digests"):
-            parts.append(plural(len(outputs["digests"]), "source digest"))
+            parts.append(plural(len(outputs["digests"]), "document summary", "document summaries"))
         return " · ".join(parts) or "—"
 
     def progress_json(self) -> dict:
@@ -544,17 +553,17 @@ def plan_preview(data: DataDir, bid: str, status: batch.BatchStatus | None) -> P
 
 @dataclass
 class PlanForm:
-    """The summary plan form. Model fields are those of `model_choice` for the `digest` and
-    `firm_page` steps; `action=update` or a shortcut (`all_family`) re-renders the form."""
+    """The summary form. Model fields are those of `model_choice` for the `digest` and `firm_page` steps;
+    a `preset` button submitted without JavaScript shows the form again with every step set."""
 
-    summary_id: str = ""
     through: str = "binder"
     title: str = ""
     claude_access: str = "subscription"
     gpt_access: str = "subscription"
-    profile: str = model_choice.PRODUCTION
     steps: dict = field(default_factory=dict)
-    # Update models or a shortcut: show the chosen models again and build nothing.
+    workers: str = str(service.DEFAULT_WORKERS)
+    call_limit: str = ""
+    # A preset button without JavaScript: show the chosen models again and start nothing.
     update: bool = False
 
     @classmethod
@@ -562,9 +571,9 @@ class PlanForm:
         def text(key: str, default: str = "") -> str:
             value = form.get(key)
             return value.strip() if isinstance(value, str) else default
-        return cls(text("summary_id"), text("through", "binder"), text("title"), text("claude_access", "subscription"),
-                   text("gpt_access", "subscription"), text("model_profile", model_choice.PRODUCTION),
-                   update=text("action") == "update" or bool(text("all_family")))
+        return cls(text("through", "binder"), text("title"), text("claude_access", "subscription"),
+                   text("gpt_access", "subscription"), workers=text("workers", str(service.DEFAULT_WORKERS)),
+                   call_limit=text("call_limit"), update=bool(text("preset")))
 
     @property
     def modes(self) -> dict:
@@ -572,34 +581,26 @@ class PlanForm:
 
     @property
     def models(self) -> model_choice.ModelChoice:
-        profile = self.profile if self.profile in model_choice.PROFILES else model_choice.PRODUCTION
         modes = {family: mode if mode in ("subscription", "api") else "subscription"
                  for family, mode in self.modes.items()}
-        return model_choice.model_choice(profile, self.steps, model_choice.SUMMARY_STEPS, modes)
+        return model_choice.model_choice(self.steps, model_choice.SUMMARY_STEPS, modes)
 
     def read_models(self, form) -> None:
-        """Read the access, profile and step choices; a 400 `AppError` when one is not allowed."""
+        """Read the access and step choices; a 400 `AppError` when one is not allowed."""
         if self.claude_access not in ("subscription", "api") or self.gpt_access not in ("subscription", "api"):
-            raise invalid("Model access must be Subscription or API.")
-        self.profile = model_choice.read_profile(form, model_choice.PRODUCTION)
-        if self.profile == model_choice.CUSTOM:
-            self.steps = model_choice.read_steps(form, model_choice.SUMMARY_STEPS, {}, self.modes,
-                                                 refresh=self.update)
+            raise invalid("Choose Subscription or API.")
+        self.steps = model_choice.read_steps(form, model_choice.SUMMARY_STEPS, {}, self.modes)
 
-    def validated(self) -> tuple[str, tuple[str, ...], str | None]:
-        """(summary ID, stages, binder title), or a 400 `AppError`."""
-        try:
-            sid = validate_summary_id(self.summary_id)
-        except BatchError:
-            raise invalid(f"Enter a valid summary ID. {SUMMARY_ID_RULE}", "Check the summary ID.") from None
+    def validated(self) -> tuple[tuple[str, ...], str | None, int, int | None]:
+        """(stages, report title, documents at the same time, safety cap or None), or a 400 `AppError`."""
         if self.through not in SUMMARY_THROUGH:
-            raise invalid("Choose Source digests, Firm pages or Word binder under Run through.")
-        if self.claude_access not in ("subscription", "api") or self.gpt_access not in ("subscription", "api"):
-            raise invalid("Model access must be Subscription or API.")
+            raise invalid("Choose what to write.")
         title = self.title if self.through == "binder" and self.title else None
         if title is not None and (len(title) > 200 or any(ord(char) < 32 for char in title)):
-            raise invalid("Enter a binder title of up to 200 characters.")
-        return sid, tuple(SUMMARY_THROUGH[self.through]), title
+            raise invalid("Enter a report title of up to 200 characters.")
+        workers = service.parse_workers(self.workers or service.DEFAULT_WORKERS)
+        limit = service.parse_call_limit(self.call_limit) if self.call_limit else None
+        return tuple(SUMMARY_THROUGH[self.through]), title, workers, limit
 
 
 __all__ = [

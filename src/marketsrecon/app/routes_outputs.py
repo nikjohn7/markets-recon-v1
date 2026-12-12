@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from marketsrecon.app import model_choice, outputs, service
 from marketsrecon.app.errors import AppError
@@ -62,10 +63,10 @@ def _plan_form(request: Request, bid: str, form: outputs.PlanForm, error: AppErr
                status_code: int = 200):
     context = _batch_context(request, bid)
     context.update(
-        form=form, error=error, rule=outputs.SUMMARY_ID_RULE, format_markdown=outputs.FORMAT_MARKDOWN,
+        form=form, error=error, format_markdown=outputs.FORMAT_MARKDOWN,
         models=form.models, differs_line=model_choice.DIFFERS,
         preview=outputs.plan_preview(data(request), bid, context["status"]),
-        existing=sorted(context["record"].get("summaries", {})),
+        choices=outputs.THROUGH_CHOICES,
     )
     return render(request, "summary_new.html", context, status_code=status_code)
 
@@ -77,19 +78,34 @@ def summary_new(request: Request, bid: str):
 
 @router.post("/batches/{bid}/summaries")
 async def summary_create(request: Request, bid: str):
+    """Start summaries: freeze the summary plan, write its authorization with the safety cap and start it.
+
+    A preset button without JavaScript (`preset`) only shows the form again.
+    If the plan is frozen but cannot start (for example a key is missing),
+    the summary page shows why, with Start to try again.
+    """
     valid_batch_id(bid)
     raw = await request.form()
     form = outputs.PlanForm.from_form(raw)
+    store = data(request)
     try:
         form.read_models(raw)
         if form.update:
             return _plan_form(request, bid, form)
-        sid, stages, title = form.validated()
-        custom = form.profile == model_choice.CUSTOM
-        service.plan_summary(data(request), bid, sid, stages=stages, title=title, claude_access=form.claude_access,
-                             gpt_access=form.gpt_access, steps=form.steps if custom else None)
+        stages, title, workers, call_limit = form.validated()
+        frozen = service.plan_summary(
+            store, bid, stages=stages, title=title, claude_access=form.claude_access, gpt_access=form.gpt_access,
+            steps=form.steps if model_choice.differs(form.steps, model_choice.SUMMARY_STEPS) else None,
+        )
     except AppError as exc:
         return _plan_form(request, bid, form, exc, exc.status_code)
+    sid = frozen.summary_id
+    try:
+        service.write_summary_approval(store, bid, sid, frozen.sha256, call_limit or frozen.proposed_call_limit)
+        service.start_summary_run(store, bid, sid, workers)
+    except AppError as exc:
+        return _summary_page(request, bid, sid, error=exc, values={"workers": str(workers)},
+                             status_code=exc.status_code)
     return redirect(f"/batches/{bid}/summaries/{sid}")
 
 
@@ -123,12 +139,27 @@ async def summary_approve(request: Request, bid: str, sid: str):
     values = {key: str(form.get(key) or "") for key in ("plan_sha256", "call_limit", "workers")}
     store = data(request)
     try:
-        service.write_summary_approval(store, bid, sid, values["plan_sha256"], values["call_limit"])
+        limit = values["call_limit"] or service.summary_plan(store, bid, sid).proposed_call_limit
+        service.write_summary_approval(store, bid, sid, values["plan_sha256"], limit)
         service.start_summary_run(store, bid, sid, values["workers"] or service.DEFAULT_WORKERS)
     except AppError as exc:
-        return _summary_page(request, bid, sid, error=exc, dialog="approve-summary", values=values,
-                             status_code=exc.status_code)
+        return _summary_page(request, bid, sid, error=exc, values=values, status_code=exc.status_code)
     return redirect(f"/batches/{bid}/summaries/{sid}")
+
+
+@router.post("/batches/{bid}/summaries/{sid}/delete")
+async def summary_delete(request: Request, bid: str, sid: str):
+    """Delete one summary and return to the batch's outputs."""
+    valid_batch_id(bid)
+    valid_summary_id(sid)
+    await request.form()
+    try:
+        await run_in_threadpool(service.delete_summary, data(request), bid, sid)
+    except AppError as exc:
+        if exc.kind == "not_found":
+            raise
+        return _summary_page(request, bid, sid, error=exc, status_code=exc.status_code)
+    return redirect(f"/batches/{bid}/outputs")
 
 
 @router.post("/batches/{bid}/summaries/{sid}/stop")

@@ -1,5 +1,6 @@
 {#- Overview of a batch whose status cannot be read.
-    Context: bid, record (registry record), error (AppError), new_plan (offer "New batch"). -#}
+    Context: bid, record (registry record), error (AppError), new_plan (the batch comes from an
+    older version of the app; offer "New batch"). -#}
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
 {% set nav = "batches" %}
@@ -7,15 +8,17 @@
 {% block band %}
 <div class="band">
   <div class="band__inner">
-    {% set meta = ["Created " ~ (record.created_at | date)] %}
-    {% if record.frozen_at %}{% set meta = meta + ["Plan frozen " ~ (record.frozen_at | datetime)] %}{% endif %}
-    {% call ui.page_header(record.name, meta=meta) %}{% if new_plan %}<a class="btn btn--secondary" href="/batches/new">New batch</a>{% endif %}{% endcall %}
+    {% call ui.page_header(record.name, meta=["Created " ~ (record.created_at | date)]) %}{% if new_plan %}<a class="btn btn--primary" href="/batches/new">New batch</a>{% endif %}{% endcall %}
     {{ ui.batch_tabs(bid, "overview", 0) }}
   </div>
 </div>
 {% endblock %}
 {% block content %}
 <div class="stack stack--lg">
+  {%- if new_plan %}
+  {{ ui.banner("warning", "This batch was set up by an older version of the app. Start a new batch.") }}
+  {%- else %}
   {{ ui.error_banner(error) }}
+  {%- endif %}
 </div>
 {% endblock %}

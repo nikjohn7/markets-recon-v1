@@ -1,16 +1,22 @@
-/* Outputs and summary pages: Run through toggles the binder title, summary progress polling,
-   and reopening the approval dialog after a refused submit. Uses window.MarketsRecon from app.js. */
+/* Outputs and summary pages: the Write summaries choice turns the Word report title on or off and
+   shows its recommended safety cap, summary progress polling, and reopening a dialog after a
+   refused submit. Uses window.MarketsRecon from app.js. */
 (function () {
   "use strict";
   var MR = window.MarketsRecon || {};
 
-  /* Summary plan form: the binder title applies only when Run through is Word binder. */
+  /* Write summaries form: the report title applies only to the Word report choice, and the
+     recommended safety cap follows the choice. */
   var form = document.querySelector("[data-summary-form]");
   if (form) {
-    var title = form.querySelector("#binder-title");
+    var title = form.querySelector("#report-title");
+    var recommended = form.querySelector("[data-recommended-limit]");
     var sync = function () {
       var checked = form.querySelector("input[data-through]:checked");
       if (title) title.disabled = !checked || checked.value !== "binder";
+      if (recommended && checked && checked.getAttribute("data-limit")) {
+        recommended.textContent = checked.getAttribute("data-limit");
+      }
     };
     form.querySelectorAll("input[data-through]").forEach(function (input) {
       input.addEventListener("change", sync);
@@ -24,7 +30,7 @@
     MR.openDialog(reopen.getAttribute("data-reopen-dialog"), null);
   }
 
-  /* Running summary: poll progress and update the stage rows; reload when the run ends. */
+  /* Running summary: poll progress and update the step rows; reload when it ends. */
   var section = document.querySelector("[data-summary-progress]");
   if (section && MR.pollJSON) {
     var url = section.getAttribute("data-summary-progress");
@@ -43,13 +49,6 @@
           if (text) text.textContent = stage.status_label;
         }
       });
-      var calls = section.querySelector("[data-summary-calls]");
-      if (calls && data.calls) {
-        var parts = calls.textContent.split(" · ").filter(function (part) { return !/calls used$/.test(part); });
-        parts.push(data.calls);
-        var text = parts.join(" · ");
-        if (calls.textContent !== text) calls.textContent = text;
-      }
       if (!data.running) {
         window.location.reload();
         return false;

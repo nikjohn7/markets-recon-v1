@@ -2,64 +2,96 @@
     `panel` is overview.plan_panel(...); rows are overview.UnitRow. -#}
 {% import "_macros.html" as ui %}
 
-{#- Companion groups: from group notes, from the group column, or none. -#}
-{% macro companion_groups(panel, short=False) -%}
+{#- Documents read together: from group notes, from the group column, or none. -#}
+{% macro companion_groups(panel) -%}
 {%- set grouping = panel.grouping -%}
 {%- if grouping is none -%}None
-{%- elif grouping.column -%}{{ grouping.groups | count }}, from the group column
-{%- elif short -%}{{ grouping.groups | count }}, from group notes · Receipt: {{ plural(grouping.warnings, "warning") }}
-{%- else -%}From group notes (<span class="mono">{{ grouping.notes }}</span>)
-<span class="block-detail text-muted">Request hash <span class="mono">{{ grouping.request_sha256 | short_hash }}</span> · 1 call approved · Receipt: {{ plural(grouping.groups, "companion group") }}, {{ plural(grouping.warnings, "warning") }}</span>
+{%- elif grouping.column -%}{{ plural(grouping.groups, "group") }}, from the group column of the source list
+{%- else -%}{{ plural(grouping.groups, "group") }}, from the group notes
 {%- endif -%}
 {%- endmacro %}
 
-{#- Stage, family, model and effort of each model stage. -#}
-{% macro stage_table(panel, id) -%}
-<details class="details ov-stages">
-  <summary aria-controls="{{ id }}">{{ ui.icon("expand_more") }}<span>{% if panel.differs %}{{ panel.differs_line }}{% else %}Production defaults.{% endif %} Expand to see each stage's model.</span></summary>
-  <div class="table-wrap mt-sm" id="{{ id }}">
+{#- The documents of the batch: firm, documents, date and whether a PDF is attached. -#}
+{% macro documents_table(panel) -%}
+<div class="table-wrap">
+  <div class="table-scroll">
     <table class="table">
-      <caption class="sr-only">Stage, model family, model and effort for each stage of this plan</caption>
-      <thead><tr><th scope="col">Stage</th><th scope="col">Family</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+      <caption class="sr-only">Documents in this batch</caption>
+      <thead><tr><th scope="col">Firm</th><th scope="col">Documents</th><th scope="col">Date</th><th scope="col">PDF</th></tr></thead>
       <tbody>
-        {%- for row in panel.stages %}
-        <tr><td>{{ row.stage }}</td><td>{{ row.family }}</td><td class="mono">{{ row.model }}</td><td>{{ row.effort }}</td></tr>
+        {%- for unit in panel.plan_units %}
+        <tr><td>{{ unit.firm }}</td><td>{{ unit.documents }}</td><td class="tabular nowrap">{{ unit.date }}</td><td>{{ unit.pdf }}</td></tr>
         {%- endfor %}
       </tbody>
     </table>
   </div>
-</details>
+  <div class="table-footer text-body-sm">
+    <span>{{ panel.scope_detail }}.</span>
+  </div>
+</div>
 {%- endmacro %}
 
-{#- The frozen plan: identity, scope, inputs, grouping, outputs, model access, stages. -#}
+{#- Each step with its model family, model and effort, in plain words. -#}
+{% macro stage_table(panel, id="stage-list") -%}
+<div class="table-wrap" id="{{ id }}">
+  <div class="table-scroll">
+    <table class="table">
+      <caption class="sr-only">Model and effort for each step</caption>
+      <thead><tr><th scope="col">Step</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+      <tbody>
+        {%- for row in panel.stages %}
+        <tr><th scope="row">{{ row.stage }}</th><td>{{ row.family }} · {{ row.model_label }}</td><td>{{ row.effort_label }}</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{%- if panel.differs %}
+<p class="text-body-sm text-amber font-medium">{{ panel.differs_line }}</p>
+{%- else %}
+<p class="text-body-sm text-muted">Recommended settings.</p>
+{%- endif %}
+{%- endmacro %}
+
+{#- The batch settings: documents, groups, outputs, model access and the models of each step. -#}
 {% macro plan_details(panel, view, stage_id="stage-list") -%}
 <dl class="dl dl--wide">
-  <dt>Job ID</dt><dd class="mono break-all">{{ panel.job_id }}</dd>
-  <dt>Plan hash</dt><dd class="mono">{{ panel.plan_sha256 | short_hash }}</dd>
-  <dt>Plan frozen</dt><dd class="tabular">{{ view.frozen_at | datetime }}</dd>
-  <dt>Scope</dt><dd class="tabular">{{ panel.units_text }}<span class="block-detail text-muted">{{ panel.scope_detail }}</span></dd>
-  <dt>Source CSV</dt><dd class="tabular"><span class="mono">{{ panel.source_csv }}</span>, {{ plural(panel.rows, "row") }}<span class="block-detail text-muted">{{ panel.files_detail }}</span></dd>
-  <dt>Companion groups</dt><dd class="tabular">{{ companion_groups(panel) }}</dd>
+  <dt>Documents</dt><dd class="tabular">{{ panel.scope_detail }}<span class="block-detail text-muted">{{ panel.files_detail }}</span></dd>
+  <dt>Source list</dt><dd><span class="mono">{{ panel.source_csv }}</span></dd>
+  <dt>Documents read together</dt><dd class="tabular">{{ companion_groups(panel) }}</dd>
   <dt>Outputs</dt><dd>{{ panel.outputs }}</dd>
 </dl>
 <div class="stack stack--sm">
   <h3 class="text-headline-sm">Model access</h3>
   {{ ui.model_access_readonly(view.model_access, panel.families) }}
 </div>
-{{ stage_table(panel, stage_id) }}
-{%- endmacro %}
-
-{#- Workers field. -#}
-{% macro workers_field(id, value, describedby) -%}
-<div class="field">
-  <label class="label" for="{{ id }}">Workers</label>
-  <input class="input input--number" id="{{ id }}" name="workers" type="number" min="1" max="32" step="1" value="{{ value }}" required aria-describedby="{{ describedby }}">
+<div class="stack stack--sm">
+  <h3 class="text-headline-sm">Models</h3>
+  {{ stage_table(panel, stage_id) }}
 </div>
 {%- endmacro %}
 
-{#- Unit filter buttons: All, then each unit state; states with no units are hidden. -#}
+{#- Documents processed at the same time (the workers form field). -#}
+{% macro workers_field(id, value, describedby=None) -%}
+<div class="field">
+  <label class="label" for="{{ id }}">Documents processed at the same time</label>
+  <input class="input input--number" id="{{ id }}" name="workers" type="number" min="1" max="32" step="1" value="{{ value }}" required{% if describedby %} aria-describedby="{{ describedby }}"{% endif %}>
+</div>
+{%- endmacro %}
+
+{#- Safety cap field and its explanation; shown only inside an Advanced section. -#}
+{% macro call_limit_field(id, value, hint=None, required=False, placeholder=None) -%}
+<div class="field">
+  <label class="label" for="{{ id }}">Safety cap on model requests</label>
+  <input class="input" id="{{ id }}" name="call_limit" type="text" inputmode="numeric" autocomplete="off" value="{{ value }}"
+         {%- if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if required %} required{% endif %} aria-describedby="{{ id }}-help">
+  <p class="hint tabular" id="{{ id }}-help">A safety cap on model requests. If something goes wrong, the run stops here instead of running up costs.{% if hint %} {{ hint }}{% endif %}</p>
+</div>
+{%- endmacro %}
+
+{#- Status filter buttons: All, then each status; statuses with no documents are hidden. -#}
 {% macro unit_filters(rows, counts, states) -%}
-<div class="segmented" role="group" aria-label="Filter units" data-unit-filters>
+<div class="segmented" role="group" aria-label="Filter documents by status" data-unit-filters>
   <button type="button" class="segmented__btn focus-inset" aria-pressed="true" data-filter="all">All&nbsp;<span data-filter-count="all">{{ rows | length | count }}</span></button>
   {%- for state, (label, colour) in states.items() %}
   <button type="button" class="segmented__btn focus-inset" aria-pressed="false" data-filter="{{ state }}"{% if not counts[state] %} hidden{% endif %}>{{ label }}&nbsp;<span data-filter-count="{{ state }}">{{ counts[state] | count }}</span></button>
@@ -67,11 +99,11 @@
 </div>
 {%- endmacro %}
 
-{#- Units table with status, step, calls, duration and reason. -#}
+{#- Per-document table with status, current step (while running), time and note. -#}
 {% macro units_table(rows, counts, states, show_step=True, running=False) -%}
 <section class="stack stack--md" aria-labelledby="units-heading">
   <div class="row row--between">
-    <h2 class="text-headline-md" id="units-heading">Units</h2>
+    <h2 class="text-headline-md" id="units-heading">Documents</h2>
     {{ unit_filters(rows, counts, states) }}
   </div>
   <div class="table-wrap">
@@ -79,20 +111,18 @@
       <table class="table" data-units-table>
         <thead>
           <tr>
-            <th scope="col">Unit</th><th scope="col">Firm</th><th scope="col">Documents</th><th scope="col">Status</th>
+            <th scope="col">Firm</th><th scope="col">Documents</th><th scope="col">Status</th>
             {%- if show_step %}<th scope="col">Step</th>{% endif %}
-            <th scope="col" class="num">Calls</th><th scope="col" class="num">Duration</th><th scope="col">Reason</th>
+            <th scope="col" class="num">Time</th><th scope="col">Note</th>
           </tr>
         </thead>
         <tbody>
           {%- for row in rows %}
           <tr data-unit="{{ row.unit_id }}" data-status="{{ row.status }}">
-            <td class="mono nowrap">{{ row.unit_id }}</td>
             <td>{{ row.firm }}</td>
-            <td>{% if row.documents != row.titles %}{{ row.documents }}<span class="sr-only"> ({{ row.titles }})</span>{% else %}{{ row.documents }}{% endif %}</td>
+            <td>{% if row.documents != row.titles %}{{ row.documents }}<span class="block-detail text-muted">{{ row.titles }}</span>{% else %}{{ row.documents }}{% endif %}</td>
             <td data-cell="status">{{ ui.chip(row.label, row.colour) }}</td>
             {%- if show_step %}<td data-cell="step">{{ row.step }}</td>{% endif %}
-            <td class="num" data-cell="calls">{{ row.calls | count }}</td>
             <td class="num nowrap" data-cell="duration">{{ row.duration | duration }}</td>
             <td data-cell="reason">{{ row.reason }}</td>
           </tr>
@@ -101,8 +131,8 @@
       </table>
     </div>
     <div class="table-footer text-body-sm">
-      <span data-unit-footer>Showing {{ rows | length | count }} of {{ plural(rows | length, "unit") }}.</span>
-      {%- if running %}<span>Step is the call each running unit is making now; — when there is no current call.</span>{% endif %}
+      <span data-unit-footer>Showing {{ rows | length | count }} of {{ rows | length | count }}.</span>
+      {%- if running %}<span>Step is what each running document is doing now.</span>{% endif %}
     </div>
   </div>
 </section>
@@ -114,4 +144,19 @@
   <span class="stat__value"{% if key %} data-count="{{ key }}"{% endif %}>{{ value | count }}</span>
   <span class="stat__label">{{ label }}</span>
 </div>
+{%- endmacro %}
+
+{#- Technical details for support: (label, value) pairs, values in monospace. -#}
+{% macro technical(items) -%}
+<details class="details ov-technical">
+  <summary>{{ ui.icon("expand_more") }}<span>Technical details</span></summary>
+  <div class="stack stack--sm mt-sm">
+    <p class="text-body-sm text-muted">For support. You do not need these to use the app.</p>
+    <dl class="dl dl--wide">
+      {%- for label, value in items %}
+      <dt>{{ label }}</dt><dd class="mono break-all">{{ value }}</dd>
+      {%- endfor %}
+    </dl>
+  </div>
+</details>
 {%- endmacro %}

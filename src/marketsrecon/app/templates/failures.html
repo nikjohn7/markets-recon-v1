@@ -1,19 +1,20 @@
-{#- Failures. Context: bid, view, model (results_view.FailuresView or None before a plan),
-    error, exports_ready, calls_line, header_line. No Attempts or Time columns. -#}
+{#- Failures. Context: bid, view, model (results_view.FailuresView or None before the batch is
+    set up), error, exports_ready, header_line. Each failed document's row opens the document
+    when the view model carries its source_id. -#}
 {% extends "batch_base.html" %}
 {% block title %}Failures · {{ view.name }} — Markets Recon{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/results.css">{% endblock %}
-{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Plan summaries</a>{% endif %}{% endblock %}
+{% block header_actions %}{% if view.outputs_ready %}<a class="btn btn--primary" href="/batches/{{ bid }}/summaries">Write summaries</a>{% endif %}{% endblock %}
 {% block state_line %}{{ header_line or "" }}{% endblock %}
 {% block batch_content %}
 <div class="stack stack--xl">
   {%- if error %}{{ ui.error_banner(error) }}{% endif %}
 
   {%- if model is none %}
-  {{ ui.banner("info", "Failures appear once the plan is built and the batch runs.") }}
+  {{ ui.banner("info", "Failures appear once the batch is started.") }}
   {%- else %}
   <div class="row row--between gap-md">
-    <p class="text-body-md text-muted tabular">{{ calls_line }}{% if exports_ready and model.spreadsheet_rows is not none %} · The failures spreadsheet holds {{ plural(model.spreadsheet_rows, "row") }}.{% endif %}</p>
+    <p class="text-body-md text-muted tabular">{% if exports_ready and model.spreadsheet_rows is not none %}The failures spreadsheet holds {{ plural(model.spreadsheet_rows, "row") }}.{% endif %}</p>
     {%- if exports_ready %}
     <div class="row gap-sm">
       <a class="btn btn--secondary" href="/batches/{{ bid }}/downloads/failures.xlsx">{{ ui.icon("download") }}Download failures (XLSX)</a>
@@ -26,7 +27,7 @@
     <div class="stack stack--xs">
       <h2 id="h-docs" class="text-headline-md">Documents that failed <span class="count-badge tabular">{{ model.documents | length | count }}</span></h2>
       {%- if model.documents %}
-      <p class="text-body-md text-muted">These documents are not rerun on resume; include them in a new batch.</p>
+      <p class="text-body-md text-muted">These documents are not read again on resume; add them to a new batch.</p>
       {%- endif %}
     </div>
     {%- if model.documents %}
@@ -38,7 +39,6 @@
             <tr>
               <th scope="col">Firm</th>
               <th scope="col">Document</th>
-              <th scope="col">Unit</th>
               <th scope="col">Step</th>
               <th scope="col">Reason</th>
               <th scope="col">Next step</th>
@@ -47,10 +47,10 @@
           </thead>
           <tbody>
             {%- for doc in model.documents %}
-            <tr>
+            {%- set doc_href = "/batches/" ~ bid ~ "/sources/" ~ doc.source_id ~ "/document" if doc.source_id is defined and doc.source_id else None %}
+            <tr{% if doc_href %} class="row-link" data-href="{{ doc_href }}" tabindex="0"{% endif %}>
               <td class="text-strong">{{ doc.firm }}</td>
-              <td>{{ doc.title }}</td>
-              <td><span class="mono">{{ doc.unit_id }}</span></td>
+              <td>{% if doc_href %}<a class="link" href="{{ doc_href }}">{{ doc.title }}</a>{% else %}{{ doc.title }}{% endif %}</td>
               <td>{{ doc.step }}</td>
               <td>
                 <div class="stack stack--xs">
@@ -80,7 +80,7 @@
     <div class="stack stack--xs">
       <h2 id="h-dropped" class="text-headline-md">Dropped evidence <span class="count-badge tabular">{{ model.dropped_total | count }}</span></h2>
       {%- if not model.ready %}
-      <p class="text-body-md text-muted">Dropped evidence appears after reconciliation.</p>
+      <p class="text-body-md text-muted">Dropped evidence appears once the results are combined.</p>
       {%- elif model.dropped_total %}
       <p class="text-body-md text-muted">{{ plural(model.dropped_total, "candidate view") }} {{ "was" if model.dropped_total == 1 else "were" }} found but not kept in the results. They are not listed here{% if exports_ready %}; each one is a row in the failures spreadsheet{% endif %}.</p>
       {%- endif %}

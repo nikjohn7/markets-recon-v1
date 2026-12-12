@@ -1,6 +1,6 @@
 # Markets Recon V1 - State
 
-_Last updated: 2026-12-11_
+_Last updated: 2026-12-12_
 
 ## Current State
 
@@ -47,7 +47,11 @@ and resume, and never repeats extraction. Its digests and firm pages use the sam
 `--workers` option. Stage-level engine commands are also available.
 
 The [dashboard](tasks/06-dashboard.md) (`python -m marketsrecon.app
---data-dir DIR`) is a single-user FastAPI app over the same services. It
+--data-dir DIR`) is a single-user FastAPI app over the same services,
+written in plain terms for finance users ([simple dashboard](tasks/08-simple-dashboard.md)).
+A batch starts from one upload of the CSV and its files (or a folder or
+zip); HTML pages become PDFs at upload. Batches can run in rounds of
+documents that pause for Continue, and batches and summaries can be deleted. It
 listens on localhost by default and has no login. It keeps uploads, job
 directories, approvals, background run records and a JSON batch registry
 in a data directory outside the checkout. Start, resume, grouping and
@@ -57,6 +61,8 @@ Pages and documents are served only from frozen inputs, and downloads only
 from verified outputs.
 
 ## Recent Changes
+
+- 2026-12-12: Implemented the [simple dashboard](tasks/08-simple-dashboard.md). One upload takes the CSV with its files, a dropped folder or a zip, matched by file name; the batch name defaults to the CSV name and date. HTML pages are rendered to PDF once at upload and become a row's paired PDF, or a PDF source when they are its only file; the batch service now accepts a PDF `local_file`. Start and resume take a round size (`--documents-per-round` in the terminal): each run processes one round and pauses, and reconciliation runs once after the last round. The dashboard defaults to rounds of 36 documents with subscription access. Review and start replaces approval, the safety cap sits under Advanced, and identifiers sit under Technical details. The models table always shows, with Recommended settings, All Claude and All GPT applied in the page, GPT lists in both access modes and step tips. Summaries start from one form with generated IDs. Batches and summaries can be deleted, refused while running. Rows open their item, the home page has a setup check and steps, and every page uses plain terms. The four focused tests pass; the single full run passed 1,597 tests and 661 subtests; the installed-package check passed. Independent review found that PDF-only rows failed unit verification; that is fixed and the upload test now processes one. Plans frozen before this change cannot resume after it.
 
 - 2026-12-11: Implemented [model choice per step](tasks/07-model-choice.md). The dashboard's new batch and new summary pages offer the production profile (the default) or custom per-step family, model and effort. Model lists show only models valid for the family and access mode: the Claude list, the Codex CLI models, or a free-text provider ID for GPT by API. The service rejects a model of the wrong family before approval and asks for access only for families in use, so an all-GPT plan never needs Claude access. A provider refusal, or a missing subscription CLI, now stops the whole job at once as interrupted with the message, with no document failures; with several workers only the calls already in flight finish. Default plans are unchanged. The four focused tests pass. The single full run had 1,592 passed and 1 failed, with 661 subtests passed; the failing summary workflow test used a made-up Claude model name, and after the fix it passed on its own. The installed-package check passed. Independent review found no critical issue.
 - 2026-12-11: Fixed two [dashboard](tasks/06-dashboard.md) links. Unverified Markdown citations open the source document. Summary plans named `new` now open their approval page. Both focused tests passed.
@@ -83,9 +89,11 @@ brief is complete, and its private engine parity check passed (24 passed, 0 fail
 The [parallel processing units](tasks/04-parallel-units.md) and
 [model access](tasks/05-model-access.md) briefs are complete. A live API-mode
 run over the five reference documents is a separate owner-approved step.
-The [dashboard](tasks/06-dashboard.md) and
-[model choice per step](tasks/07-model-choice.md) are complete with synthetic
-acceptance. Next is an owner-approved live run through the dashboard, then
-packaging for the agreed deployment (item 8 in the product plan's delivery
-order). Provider, deployment, and analyst workflow
+The [dashboard](tasks/06-dashboard.md),
+[model choice per step](tasks/07-model-choice.md) and
+[simple dashboard](tasks/08-simple-dashboard.md) are complete with synthetic
+acceptance. The private engine parity check was not run for the simple
+dashboard, whose PDF-only rows newly drive the engine's PDF source path.
+Next is an owner-approved live run through the dashboard, then packaging for
+the agreed deployment (item 9 in the product plan's delivery order). Provider, deployment, and analyst workflow
 decisions remain open in the [product plan](PRODUCT_PLAN.md).

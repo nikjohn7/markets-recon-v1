@@ -1,6 +1,7 @@
-{#- New batch: name and source files. Context: name, optional error. -#}
+{#- New batch: one upload of the CSV and every file it names. Context: name, optional error. -#}
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
+{% import "_batches_macros.html" as bm %}
 {% set nav = "batches" %}
 {% block title %}New batch — Markets Recon{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/batches.css">{% endblock %}
@@ -8,39 +9,43 @@
 <div class="page-header">
   <div class="page-header__text">
     <h1 class="page-header__title">New batch</h1>
-    <p class="page-header__meta">Upload the source CSV and its Markdown and PDF files. Fix any blocking issues, then build the plan.</p>
+    <p class="page-header__meta">Upload the CSV that lists your documents, together with the documents. The next page checks them before anything starts.</p>
   </div>
 </div>
 
 {%- if error %}{{ ui.error_banner(error, role="alert" if error.banner == "error" else "status") }}{% endif %}
 
-<form class="card stack stack--xl" method="post" action="/batches" enctype="multipart/form-data">
+<form class="card stack stack--xl new-batch" method="post" action="/batches" enctype="multipart/form-data">
   {{ ui.csrf_field() }}
   <div class="field setup-name">
-    <label class="label" for="batch-name">Batch name</label>
-    <input class="input" id="batch-name" name="name" type="text" value="{{ name }}" maxlength="200" required autocomplete="off">
-  </div>
-
-  <div class="field">
-    <label class="label" for="source-csv-input">Source CSV</label>
-    <input class="file-input" id="source-csv-input" name="files" type="file" accept=".csv" aria-describedby="source-csv-help">
-    <p class="hint" id="source-csv-help">Required columns: <span class="mono">firm</span>, <span class="mono">source</span>, <span class="mono">url</span>, <span class="mono">local_file</span>. Optional: <span class="mono">date</span>, <span class="mono">pdf_file</span>, <span class="mono">group</span>. File paths are relative to the CSV.</p>
+    <label class="label" for="batch-name">Batch name (optional)</label>
+    <input class="input" id="batch-name" name="name" type="text" value="{{ name }}" maxlength="200" autocomplete="off" aria-describedby="batch-name-help">
+    <p class="hint" id="batch-name-help">Leave empty to use the CSV's name and today's date.</p>
   </div>
 
   <fieldset class="fieldset">
-    <legend class="legend">Source files</legend>
-    <div class="dropzone" data-dropzone>
-      <span aria-hidden="true">{{ ui.icon("upload", 24) }}</span>
-      <p class="text-body-md">Drop Markdown and PDF files here, or</p>
-      <input class="sr-only" id="source-files" name="files" type="file" multiple accept=".md,.markdown,.pdf,.csv">
-      <label class="btn btn--secondary dropzone__choose" for="source-files">Choose files</label>
-      <p class="text-body-sm tabular" data-file-summary aria-live="polite">No files chosen.</p>
-    </div>
-    <p class="hint">You can add or replace files on the next page. Files are matched to the CSV by file name.</p>
+    <legend class="legend">Your CSV and its files</legend>
+    <p class="text-body-md">Choose the CSV that lists your documents and all the files it names — select them together, drop the whole folder, or upload one zip. Files are matched to the CSV by name, so folders don't matter. HTML pages are turned into PDFs.</p>
+    {{ bm.file_drop("upload", "No files chosen.") }}
+    <details class="details">
+      <summary>{{ ui.icon("expand_more") }}What goes in the CSV</summary>
+      <div class="stack stack--xs text-body-sm csv-help">
+        <p>One row per document, with these columns:</p>
+        <ul class="csv-help__list">
+          <li><span class="mono">firm</span> — the firm that wrote the document.</li>
+          <li><span class="mono">source</span> — the document's title.</li>
+          <li><span class="mono">url</span> — where the document was published.</li>
+          <li><span class="mono">local_file</span> — the name of the document's file (Markdown, PDF or HTML).</li>
+          <li><span class="mono">pdf_file</span> (optional) — the name of a PDF or HTML copy of the same document, used to check pages, charts and tables.</li>
+          <li><span class="mono">date</span> (optional) — the publication date.</li>
+          <li><span class="mono">group</span> (optional) — the same value on documents that should be read together.</li>
+        </ul>
+      </div>
+    </details>
   </fieldset>
 
   <div class="row row--end">
-    <button class="btn btn--primary" type="submit">Upload and check</button>
+    <button class="btn btn--primary" type="submit">{{ ui.icon("upload") }}Upload and check</button>
   </div>
 </form>
 {% endblock %}
