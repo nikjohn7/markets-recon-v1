@@ -53,6 +53,7 @@
         window.location.reload();
         return false;
       }
+      MR.updateUsage(data.usage_html);
       return true;
     });
   }

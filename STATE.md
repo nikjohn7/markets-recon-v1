@@ -60,8 +60,13 @@ Ctrl-C does. Pages read the service's own status. Results are read-only.
 Pages and documents are served only from frozen inputs, and downloads only
 from verified outputs.
 
+Batch and summary status expose separate [model usage](tasks/09-model-usage.md)
+reports. The dashboard shows request counts, input, cache reads, output
+and the share of input reused, with details by step, provider and model.
+
 ## Recent Changes
 
+- 2026-12-12: Completed [model usage reporting](tasks/09-model-usage.md) for subscription and API access. All 12 selected synthetic tests passed. One independent review led to fixes for active record verification, GPT cache writes and dashboard refreshes. Only the new regression ran afterward and passed. No broad, installed-package, private or live checks were run. Start and resume require matching engine hashes.
 - 2026-12-12: Implemented the [simple dashboard](tasks/08-simple-dashboard.md). One upload takes the CSV with its files, a dropped folder or a zip, matched by file name; the batch name defaults to the CSV name and date. HTML pages are rendered to PDF once at upload and become a row's paired PDF, or a PDF source when they are its only file; the batch service now accepts a PDF `local_file`. Start and resume take a round size (`--documents-per-round` in the terminal): each run processes one round and pauses, and reconciliation runs once after the last round. The dashboard defaults to rounds of 36 documents with subscription access. Review and start replaces approval, the safety cap sits under Advanced, and identifiers sit under Technical details. The models table always shows, with Recommended settings, All Claude and All GPT applied in the page, GPT lists in both access modes and step tips. Summaries start from one form with generated IDs. Batches and summaries can be deleted, refused while running. Rows open their item, the home page has a setup check and steps, and every page uses plain terms. The four focused tests pass; the single full run passed 1,597 tests and 661 subtests; the installed-package check passed. Independent review found that PDF-only rows failed unit verification; that is fixed and the upload test now processes one. Plans frozen before this change cannot resume after it.
 
 - 2026-12-11: Implemented [model choice per step](tasks/07-model-choice.md). The dashboard's new batch and new summary pages offer the production profile (the default) or custom per-step family, model and effort. Model lists show only models valid for the family and access mode: the Claude list, the Codex CLI models, or a free-text provider ID for GPT by API. The service rejects a model of the wrong family before approval and asks for access only for families in use, so an all-GPT plan never needs Claude access. A provider refusal, or a missing subscription CLI, now stops the whole job at once as interrupted with the message, with no document failures; with several workers only the calls already in flight finish. Default plans are unchanged. The four focused tests pass. The single full run had 1,592 passed and 1 failed, with 661 subtests passed; the failing summary workflow test used a made-up Claude model name, and after the fix it passed on its own. The installed-package check passed. Independent review found no critical issue.
@@ -95,5 +100,5 @@ The [dashboard](tasks/06-dashboard.md),
 acceptance. The private engine parity check was not run for the simple
 dashboard, whose PDF-only rows newly drive the engine's PDF source path.
 Next is an owner-approved live run through the dashboard, then packaging for
-the agreed deployment (item 9 in the product plan's delivery order). Provider, deployment, and analyst workflow
+the agreed deployment (item 10 in the product plan's delivery order). Provider, deployment, and analyst workflow
 decisions remain open in the [product plan](PRODUCT_PLAN.md).

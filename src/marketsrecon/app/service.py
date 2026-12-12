@@ -27,6 +27,7 @@ from marketsrecon.batch_plan import (
 )
 from marketsrecon.batch_store import JobBusy, JobStore
 from marketsrecon.batch_workers import validate_workers
+from marketsrecon.status_records import dashboard_status
 from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan, validate_summary_id
 from marketsrecon.summary_store import SummaryStore, batch_exclusive_guard
 
@@ -101,7 +102,8 @@ def batch_status(data: DataDir, bid: str) -> batch.BatchStatus | None:
     if not (job_dir / "job.json").is_file():
         return None
     try:
-        return batch.status(job_dir)
+        with dashboard_status(job_dir):
+            return batch.status(job_dir)
     except Exception as exc:
         raise classify(exc) from exc
 
@@ -563,7 +565,9 @@ def summary_status(data: DataDir, bid: str, sid: str) -> batch.SummaryStatus:
     """The service status of one summary plan."""
     data.summary_record(bid, sid)
     try:
-        return batch.summary_status(data.job_dir(bid), sid)
+        job_dir = data.job_dir(bid)
+        with dashboard_status(job_dir):
+            return batch.summary_status(job_dir, sid)
     except Exception as exc:
         raise classify(exc) from exc
 

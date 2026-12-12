@@ -510,13 +510,30 @@ def _record_transport(record: dict[str, Any], transport: dict[str, Any]) -> None
 
 def _record_usage(record: dict[str, Any], engine: str, usage: Any, raw: Any = _UNSET) -> None:
     record["raw_provider_usage"] = _safe_provider_usage(usage if raw is _UNSET else raw)
-    if engine == "codex" and isinstance(usage, dict) and usage and not any(usage.values()):
+    if engine == "codex" and raw is _UNSET and isinstance(usage, dict) and usage and not any(usage.values()):
         # Codex reports zeros when it did not measure the turn.
         record["usage"] = None
         record["usage_reason"] = "provider reported only zero token counts; usage is unknown"
         return
     record["usage"] = _reported_tokens(usage)
+    provider_usage = usage if raw is _UNSET else raw
+    if engine == "codex" and isinstance(provider_usage, dict):
+        record["usage"] = with_cache_writes(record["usage"], provider_usage)
     record["usage_reason"] = None if record["usage"] is not None else "provider did not report valid token usage"
+
+
+def with_cache_writes(usage: dict | None, raw: dict) -> dict | None:
+    """Retain GPT cache writes from a CLI turn or compatible API prompt details."""
+    details = raw.get("prompt_tokens_details")
+    writes = (details.get("cache_write_tokens") if isinstance(details, dict)
+              else raw.get("cache_write_input_tokens"))
+    # SDK dumps also include an unset optional field with a null value.
+    if writes is None:
+        return usage
+    if not _valid_reported_number(writes):
+        # An invalid write count also makes the uncached remainder unknown.
+        return {**usage, "cache_write_tokens": None} if usage else None
+    return {**(usage or {"source": "provider_reported"}), "cache_write_tokens": writes}
 
 
 def _attach_record_paths(exc: Exception, paths: list[Path]) -> None:

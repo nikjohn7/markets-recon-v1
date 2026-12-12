@@ -118,7 +118,8 @@ def gpt_completion(model, text=ANSWER):
         "id": "chatcmpl-synthetic", "object": "chat.completion", "created": 0, "model": model,
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
         "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120, "cost": 0.0021,
-                  "prompt_tokens_details": {"cached_tokens": 40}, "completion_tokens_details": {"reasoning_tokens": 12}},
+                  "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 8},
+                  "completion_tokens_details": {"reasoning_tokens": 12}},
     })
 
 
@@ -295,7 +296,8 @@ def test_openai_compatible_request_uses_the_frozen_base_url_images_and_effort(tm
     assert (facts["mode"], facts["provider"], facts["base_url"], facts["model_id"], facts["attached_pages"]) == (
         "api", "openai_compatible", GATEWAY, "vendor/gpt-6.2-sol", [2, 4])
     assert record["usage"] == {"source": "provider_reported", "input_tokens": 100, "output_tokens": 20,
-                               "cached_input_tokens": 40, "reasoning_output_tokens": 12, "total_tokens": 120}
+                               "cached_input_tokens": 40, "cache_write_tokens": 8,
+                               "reasoning_output_tokens": 12, "total_tokens": 120}
     assert record["provider_reported_cost_usd"] == 0.0021
 
 

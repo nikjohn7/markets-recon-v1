@@ -344,12 +344,29 @@
 
   document.querySelectorAll("[data-models]").forEach(setupModels);
 
+  var lastUsageHtml;
+  function updateUsage(html) {
+    if (!html || html === lastUsageHtml) return;
+    lastUsageHtml = html;
+    var template = document.createElement("template");
+    template.innerHTML = html;
+    // Keep the disclosure open and preserve its focus while its contents update.
+    ["[data-usage-totals]", "[data-usage-breakdown]"].forEach(function (selector) {
+      var target = document.querySelector(selector);
+      var next = template.content.querySelector(selector);
+      if (target && next && target.innerHTML !== next.innerHTML) {
+        target.replaceChildren(...next.childNodes);
+      }
+    });
+  }
+
   window.MarketsRecon = {
     csrfToken: csrfToken,
     fetch: appFetch,
     pollJSON: pollJSON,
     openDialog: openDialog,
     closeDialog: closeDialog,
-    copyText: copyText
+    copyText: copyText,
+    updateUsage: updateUsage
   };
 })();

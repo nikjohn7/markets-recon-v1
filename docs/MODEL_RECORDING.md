@@ -41,6 +41,8 @@ Claude JSON result envelopes and Codex JSONL events are unwrapped for the
 stage parser while their original stdout remains unchanged in the record.
 Non-finite provider token counts and costs are unknown; non-finite numbers in
 structured usage metadata become null. The original stdout preserves them.
+An all-zero Codex CLI turn is an unavailable measurement. Explicit API
+zeros are retained. An existing record with null usage stays unknown.
 
 `transport` records how each attempt was delivered: its `mode`
 (`subscription` or `api`), `provider` (`claude-cli`, `codex-cli`,
@@ -61,6 +63,50 @@ index update errors visibly; rebuilding the index recovers any already
 published complete record. Different run IDs cannot share a directory.
 These guarantees cover ordinary writes and interrupted index updates; this
 does not implement job recovery or chunk resume.
+
+## Usage in batch and summary status
+
+The service counts each ledger sequence once per report. A saved outcome
+counts as one request even if the job stopped before the reservation update.
+A reservation without a saved outcome counts only toward `pending_reservations`
+and the existing safety cap. `requests + pending_reservations` equals
+`calls_used`. A failure, retry or repair with its own outcome contributes
+its own measurements. Resuming retains earlier sequences. Batch usage includes
+group resolution and near-leaf reconciliation. Each summary has a separate
+ledger for digests and firm pages. `locally_reused_items` is reserved for
+explicit local reuse and currently stays zero.
+
+One request means a recorded runner attempt. It does not establish how
+many network calls reached a provider. Subscription tools can report one
+combined measurement across internal turns. The records cannot reliably
+separate the initial prompt's cache reads from later tool reads.
+
+The JSON `usage` object includes `totals` and lists of groups with their own
+`totals` under `by_stage`, `by_provider` and `by_model`. The frozen access mode
+and API model overrides identify the requested route. Group resolution
+always uses subscription access.
+
+| Measure | Calculation |
+| --- | --- |
+| Claude input | Add ordinary `input_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`. The three components are uncached, read and written input respectively. Missing components leave the total unknown. |
+| GPT input | Use the reported input total, including reads and any written input. Subtract `cached_input_tokens` and any explicit `cache_write_input_tokens` from the [CLI turn](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) to find uncached input. [Compatible API replies](https://openrouter.ai/blog/tutorials/prompt-caching-sticky-routing/) supply these details as `prompt_tokens_details.cached_tokens` and, where available, `prompt_tokens_details.cache_write_tokens`. |
+| Output and reasoning | Use the reported output total. GPT reasoning tokens are a subset of output. The API field is `completion_tokens_details.reasoning_tokens`. |
+| Cache reuse | `100 × sum(cache_read_tokens) / sum(input_tokens)` when every recorded request reports both and the denominator is positive. |
+| Reported cost | Sum valid `provider_reported_cost_usd` values only. No billing, savings or quota estimate is derived. |
+
+Each field sums the available values or stays null if none were reported.
+`reported_counts` gives the number of contributing requests per field.
+Compare it to `requests` to identify partial sums. `unknown_requests`
+counts outcomes without usable token data. `partial_requests` counts the
+other outcomes missing total input, cache reads or output. Optional
+reasoning, writes and cost have their own coverage.
+
+New calls record GPT cache writes in the compact ledger usage.
+Verification can recover that detail from older provider metadata without
+rewriting records. Dashboard status keeps model record metadata and digests
+for up to eight recent batches in memory, keyed by file identity, size and
+change times. It checks each ledger entry against its record and each receipt
+against its artifacts. Dispatch and resume still verify directly from disk.
 
 ## Source artifacts, provenance and replay
 

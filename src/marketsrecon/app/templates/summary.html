@@ -147,6 +147,10 @@
   {%- endif %}
 </section>
 
+{% if not ready and status %}
+{% with report = status.usage %}{% include "_model_usage.html" %}{% endwith %}
+{% endif %}
+
 <section class="stack stack--sm" aria-labelledby="delete-summary-heading">
   <h2 class="text-headline-sm" id="delete-summary-heading">Delete this summary</h2>
   <p class="text-body-sm text-muted">Removes this summary and its downloads. The batch and its results are kept.</p>

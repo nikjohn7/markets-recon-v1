@@ -19,6 +19,7 @@ from marketsrecon.batch_cli import SUMMARY_THROUGH
 from marketsrecon.batch_plan import BatchError, access_in_use
 from marketsrecon.csvio import read_csv
 from marketsrecon.results import load_results
+from marketsrecon.status_records import dashboard_status
 from marketsrecon.summary_plan import (
     expected_firms,
     proposed_call_limit,
@@ -481,7 +482,9 @@ def summary_runs(data: DataDir, bid: str, record: dict) -> list[SummaryRun]:
                 continue
             try:
                 validate_summary_id(sid)
-                status = batch.summary_status(data.job_dir(bid), sid)
+                job_dir = data.job_dir(bid)
+                with dashboard_status(job_dir):
+                    status = batch.summary_status(job_dir, sid)
             except BatchError:
                 continue
             except Exception as exc:

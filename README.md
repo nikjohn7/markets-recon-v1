@@ -202,6 +202,28 @@ limit and remaining count are `null` until the batch approval is recorded.
 .venv/bin/python -m marketsrecon.batch_cli status --job-dir "$JOB_DIR/batch"
 ```
 
+### Reading model usage
+
+The batch overview and `status` cover grouping, extraction and reconciliation.
+Each summary overview and `summary status` reports just that run's document
+and firm summaries. The dashboard updates during processing. Expand
+Technical usage details to see individual steps, providers and models.
+
+Both commands include `usage.totals`, `usage.by_stage`, `usage.by_provider`
+and `usage.by_model`. Reused input tokens are the portion of input read
+from a provider's prompt cache. Cache reuse divides those tokens by all
+input tokens. A partial figure adds only the counts reported. The percentage
+is unknown if either count is missing for any request or total input is zero.
+Cached tokens can still count toward usage. Check the provider account for
+billing and remaining subscription allowance.
+
+Model requests count recorded attempts, including failures, retries and
+repairs. The safety cap also counts reservations awaiting an outcome.
+See [model recording](docs/MODEL_RECORDING.md#usage-in-batch-and-summary-status)
+for the exact calculations and limits of subscription reporting.
+
+### Resuming a batch
+
 After an interruption, resume with the current approval for the same plan.
 Start and resume verify the frozen inputs, code, prompts, and taxonomy, and
 use the recorded settings. Resume reuses completed units with verified
@@ -503,6 +525,9 @@ remaining count are `null` until the summary approval is recorded.
 ```sh
 .venv/bin/python -m marketsrecon.batch_cli summary status --summary client-binder --job-dir "$JOB_DIR/batch"
 ```
+
+See [Reading model usage](#reading-model-usage) for the summary's separate
+token counts, model requests and cache reuse.
 
 After an interruption or failure, resume with the current approval for the
 same summary plan. Start and resume verify the batch binding, frozen code, and

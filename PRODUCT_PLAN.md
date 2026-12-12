@@ -87,7 +87,9 @@ reviewed result and regenerate or withhold summaries after material changes.
    who does not use a terminal upload one CSV with its files, choose models
    in plain terms, start, and run large subscription batches in rounds,
    with plain wording on every screen and delete for batches and summaries.
-9. Packaging. Validate a packaged deployment, data access, retention, and
+9. [Model usage and prompt-cache reporting](tasks/09-model-usage.md). Show
+   reported consumption by stage, provider and model for each batch and summary.
+10. Packaging. Validate a packaged deployment, data access, retention, and
    recovery in the agreed client environment.
 
 Each item's number is its task number. Its brief is added to `tasks/` when

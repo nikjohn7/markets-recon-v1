@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from marketsrecon import batch_plan, llm, run
+from marketsrecon import batch, batch_plan, llm, run
 from marketsrecon.batch_dispatch import (
     BatchAuthorization,
     BatchDispatch,
@@ -16,6 +16,9 @@ from marketsrecon.batch_dispatch import (
 from marketsrecon.batch_plan import BatchError
 from marketsrecon.batch_store import JobStore
 from marketsrecon.recording import RecordingContext
+from marketsrecon.status_records import dashboard_status
+from marketsrecon.usage_report import build_usage_report
+from marketsrecon.usage_tokens import normalize_usage
 
 
 @pytest.fixture
@@ -263,3 +266,43 @@ def test_offline_status_recovers_an_outcome_saved_before_ledger_completion(job, 
     assert recovered.status == "success"
     assert recovered.usage == {"source": "provider_reported", "input_tokens": 12, "output_tokens": 4}
     assert recovered.provider_reported_cost_usd is None and store.path(recovered.record_path).is_file()
+    pending = read_calls(store, recover_outcomes=False)
+    assert pending[0].status == "reserved"
+    totals = build_usage_report(store, pending, plan, batch_plan.API_MODEL_STAGES).totals
+    assert (totals.requests, totals.pending_reservations, totals.input_tokens) == (1, 0, 12)
+
+
+def test_active_usage_verifies_saved_cache_writes_and_preserves_omissions(job, monkeypatch):
+    store, manifest = job
+    tokens = {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}
+    # SDK replies can materialize an omitted cache-write field as null.
+    record = {}
+    llm._record_usage(record, "codex", tokens, {"prompt_tokens_details": {"cache_write_tokens": None}})
+    measured = normalize_usage("codex", record["usage"], None)
+    assert (measured.uncached_input_tokens, measured.cache_write_tokens) == (60, None)
+
+    def runner(command, prompt):
+        events = (
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}},
+            {"type": "turn.completed", "usage": {**tokens, "cache_write_input_tokens": 8}},
+        )
+        return subprocess.CompletedProcess(command, 0, "\n".join(map(json.dumps, events)), "")
+
+    with store.writer() as writer:
+        plan = _freeze(writer, manifest)
+        dispatch = BatchDispatch.for_batch(writer, plan, BatchAuthorization(plan.job_id, plan.sha256, 2))
+        attempt = _unit(writer, plan)
+        context = _context(writer, dispatch, attempt)
+        _submit(context, plan.settings.analyze, runner)
+        # Simulate a historical call with writes only in raw provider usage.
+        with monkeypatch.context() as patch:
+            patch.setattr(llm, "with_cache_writes", lambda usage, raw: usage)
+            _submit(context, plan.settings.analyze, runner)
+        current, older = read_calls(store)
+        assert current.usage["cache_write_tokens"] == 8 and "cache_write_tokens" not in older.usage
+        with dashboard_status(store.root):
+            totals = batch.status(store.root).usage.totals
+            assert (totals.requests, totals.uncached_input_tokens, totals.cache_write_tokens) == (2, 104, 16)
+            writer.write_record("calls/000000000002.json", replace(older, usage={**older.usage, "input_tokens": 1}))
+            with pytest.raises(DispatchError, match="differs from reservation"):
+                batch.status(store.root)

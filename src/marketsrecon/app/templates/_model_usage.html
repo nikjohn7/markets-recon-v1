@@ -1,0 +1,83 @@
+{% import "_macros.html" as ui %}
+{% set totals = report.totals %}
+{% set tokens = [("input_tokens", "Input tokens"), ("cache_read_tokens", "Reused input tokens"),
+                 ("output_tokens", "Output tokens"), ("cache_read_percent", "Cache reuse")] %}
+{% set technical = [("uncached_input_tokens", "Uncached input tokens"),
+                    ("cache_write_tokens", "Cache write tokens"), ("reasoning_tokens", "Reasoning tokens")] %}
+{% if totals.provider_reported_cost_usd is not none %}
+{% set technical = technical + [("provider_reported_cost_usd", "Reported cost (USD)")] %}
+{% endif %}
+
+{% macro breakdown(rows, dimension, heading) %}
+{% if rows %}
+<div class="table-wrap">
+  <div class="table-scroll">
+    <table class="table">
+      <caption class="usage-caption text-label-lg">{{ heading }}</caption>
+      <thead><tr>
+        {% if dimension == "stage" %}<th scope="col">Step</th>{% endif %}
+        {% if dimension != "provider" %}<th scope="col">Model</th>{% endif %}
+        <th scope="col">Provider</th>
+        <th scope="col">Access</th>
+        <th scope="col" class="num">Requests</th>
+        {% for field, label in tokens + technical %}<th scope="col" class="num">{{ label }}</th>{% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          {% if dimension == "stage" %}<th scope="row">{{ row.stage | usage_stage }}</th>{% endif %}
+          {% if dimension == "model" %}<th scope="row">{{ row.model or "Unknown" }}</th>
+          {% elif dimension == "stage" %}<td>{{ row.model or "Unknown" }}</td>{% endif %}
+          {% if dimension == "provider" %}<th scope="row">{{ row.provider | usage_provider }}</th>
+          {% else %}<td>{{ row.provider | usage_provider }}</td>{% endif %}
+          <td>{{ row.access_mode | access }}</td>
+          <td class="num">{{ row.totals.requests | count }}</td>
+          {% for field, label in tokens + technical %}
+          <td class="num nowrap">{{ usage_metric(row.totals, field) }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endmacro %}
+
+<section class="card" aria-labelledby="model-usage-heading">
+  <h2 class="text-headline-md" id="model-usage-heading">Model usage</h2>
+  <div class="stack stack--sm" data-usage-totals>
+    <dl class="row gap-xl wrap">
+      <div class="stat">
+        <dt class="stat__label">Model requests</dt><dd class="text-headline-sm tabular">{{ totals.requests | count }}</dd>
+      </div>
+      {% for field, label in tokens %}
+      <div class="stat">
+        <dt class="stat__label">{{ label }}</dt><dd class="text-headline-sm tabular">{{ usage_metric(totals, field) }}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+    {% if totals.unknown_requests or totals.partial_requests %}
+    <p class="text-body-sm text-muted">Some requests have missing token counts. Partial figures use the counts that were reported.</p>
+    {% endif %}
+  </div>
+  <p class="text-body-sm text-muted">Reused input comes from a provider’s prompt cache and can still count toward usage. Check your provider account for your remaining subscription allowance.</p>
+  <details class="details">
+    <summary>{{ ui.icon("expand_more") }}<span>Technical usage details</span></summary>
+    <div class="stack stack--md mt-sm" data-usage-breakdown>
+      <dl class="dl dl--wide tabular">
+        {% for field, label in technical %}
+        <dt>{{ label }}</dt><dd>{{ usage_metric(totals, field) }}</dd>
+        {% endfor %}
+        <dt>Requests with unknown token counts</dt><dd>{{ totals.unknown_requests | count }}</dd>
+        <dt>Requests with partial token counts</dt><dd>{{ totals.partial_requests | count }}</dd>
+        <dt>Pending request reservations</dt><dd>{{ totals.pending_reservations | count }}</dd>
+        <dt>Items reused locally</dt><dd>{{ report.locally_reused_items | count }}</dd>
+      </dl>
+      <p class="text-body-sm text-muted">Cache reuse is the share of input tokens read from cache. It is available when every recorded request reports both counts and total input is above zero. Request totals include failures, retries and repairs. Each subscription command counts once. Its report cannot reliably separate the initial cache read from later tool turns.</p>
+      {{ breakdown(report.by_stage, "stage", "Usage by step") }}
+      {{ breakdown(report.by_provider, "provider", "Usage by provider and access") }}
+      {{ breakdown(report.by_model, "model", "Usage by model") }}
+    </div>
+  </details>
+</section>

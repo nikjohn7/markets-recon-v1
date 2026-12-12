@@ -102,6 +102,9 @@
     </form>
   </section>
 
+  {% if status.usage.totals.requests or status.usage.totals.pending_reservations %}
+  {% with report = status.usage %}{% include "_model_usage.html" %}{% endwith %}
+  {% endif %}
   {%- else %}
   {#- Running, paused, interrupted, failed and finished. -#}
   {%- if page_state == "paused" %}
@@ -237,6 +240,7 @@
     {%- endif %}
   </section>
 
+  {% with report = status.usage %}{% include "_model_usage.html" %}{% endwith %}
   {{ ov.units_table(rows, counts, states, show_step=page_state == "running", running=page_state == "running") }}
   {%- endif %}
 

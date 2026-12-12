@@ -177,6 +177,7 @@ def _execute_summary(args: argparse.Namespace, runner: Runner | None) -> dict:
         "calls_remaining": progress.calls_remaining,
         "workers": progress.workers,
         "model_access": access_in_use(progress.plan.model_access),
+        "usage": progress.usage,
     }
 
 
@@ -217,6 +218,7 @@ def _execute(args: argparse.Namespace, runner: Runner | None) -> dict:
         "calls_remaining": progress.calls_remaining,
         "workers": progress.workers,
         "model_access": access_in_use(progress.plan.model_access) if progress.plan is not None else None,
+        "usage": progress.usage,
     }
 
 

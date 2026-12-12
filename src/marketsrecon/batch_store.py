@@ -9,13 +9,15 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import cached_property
 from pathlib import Path
 from threading import get_ident
 from uuid import uuid4
 
-from marketsrecon.batch_plan import BatchError, BatchPlan, file_sha256
+from marketsrecon.batch_plan import BatchError, BatchPlan
 from marketsrecon.recording import atomic_json, content_hash, jsonable
 from marketsrecon.resources import PACKAGE_ROOT
+from marketsrecon.status_records import artifact_digest
 
 
 RECORD_VERSION = 1
@@ -155,6 +157,11 @@ class JobStore:
     def __init__(self, root: str | Path):
         self.root = _job_path(root)
 
+    @cached_property
+    def historical_usage(self) -> dict[str, dict]:
+        """Optional details recovered during this inspection, keyed by verified record hash."""
+        return {}
+
     def path(self, relative: str | Path) -> Path:
         name = _relative_name(relative)
         path = self.root / name
@@ -242,7 +249,7 @@ class JobStore:
         if not path.is_file():
             raise BatchError(f"Missing {self.record_label} artifact: {relative}")
         try:
-            return Artifact(_relative_name(relative), file_sha256(path), path.stat().st_size)
+            return Artifact(_relative_name(relative), artifact_digest(path), path.stat().st_size)
         except OSError as exc:
             raise BatchError(f"Cannot read {self.record_label} artifact: {relative}") from exc
 

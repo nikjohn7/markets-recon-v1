@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
+from marketsrecon.app.model_choice import label as model_step_label
+from marketsrecon.usage import UsageTotals
+
 DASH = "—"
 ACCESS_LABELS = {"subscription": "Subscription", "api": "API"}
 REVIEW_LABELS = {"none": DASH, "review": "Review", "strong_review": "Strong review"}
@@ -134,13 +137,43 @@ def plural(count, singular: str, plural_form: str | None = None) -> str:
     return f"{fmt_int(count)} {word}"
 
 
+def usage_metric(totals: UsageTotals, field: str) -> str:
+    """Distinguish a known subtotal, an explicit zero and an unknown measure."""
+    value = getattr(totals, field)
+    if value is None:
+        return "Unknown"
+    if field == "cache_read_percent":
+        if 0 < value < 0.1:
+            return "<0.1%"
+        if 99.9 < value < 100:
+            return ">99.9%"
+        return f"{value:.1f}%"
+    if field == "provider_reported_cost_usd":
+        label = "<$0.000001" if 0 < value < 0.000001 else f"${value:,.6f}".rstrip("0").removesuffix(".")
+    else:
+        label = fmt_int(value)
+    reported = totals.reported_counts.get(field, 0)
+    return f"{label} (partial)" if reported < totals.requests else label
+
+
+def usage_stage(stage: str) -> str:
+    return model_step_label({"visual_verifier": "quote_visual", "shared_evidence": "evidence",
+                             "reconcile_nearleaf": "reconcile", "group_resolver": "grouper"}.get(stage, stage))
+
+
+def usage_provider(provider: str) -> str:
+    return {"anthropic": "Anthropic", "openai": "OpenAI", "openai_compatible": "OpenAI-compatible",
+            "claude-cli": "Claude CLI", "codex-cli": "Codex CLI"}.get(provider, provider)
+
+
 FILTERS = {
     "date": fmt_date, "datetime": fmt_datetime, "time": fmt_time, "duration": fmt_duration,
     "count": fmt_int, "short_job": short_job, "short_hash": short_hash, "dash": dash,
     "confidence": fmt_confidence, "band": band, "access": access_label, "access_line": access_line,
     "review_label": review_label, "view_label": view_label,
+    "usage_stage": usage_stage, "usage_provider": usage_provider,
 }
-GLOBALS = {"DASH": DASH, "plural": plural, "elapsed": elapsed}
+GLOBALS = {"DASH": DASH, "plural": plural, "elapsed": elapsed, "usage_metric": usage_metric}
 
 
 def register(environment) -> None:
