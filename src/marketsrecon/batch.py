@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from marketsrecon.batch_dispatch import BatchAuthorization, BatchDispatch, read_batch_authorization, read_calls
+from marketsrecon.batch_dispatch import (
+    BatchAuthorization, BatchDispatch, CallRecord, read_batch_authorization, read_calls, verify_call_record,
+)
 from marketsrecon.batch_groups import (
     GroupingAuthorization,
     GroupingRequest,
@@ -16,6 +18,7 @@ from marketsrecon.batch_groups import (
 )
 from marketsrecon.batch_plan import (
     ACCESS_REFUSED,
+    API_MODEL_STAGES,
     DEFAULT_OUTPUTS,
     BatchError,
     BatchPlan,
@@ -35,6 +38,8 @@ from marketsrecon.model_access import SUBSCRIPTION
 from marketsrecon.summary_dispatch import SummaryAuthorization
 from marketsrecon.summary_store import batch_exclusive_guard
 from marketsrecon.transport_inputs import AccessStop
+from marketsrecon.usage import UsageReport
+from marketsrecon.usage_report import build_usage_report
 
 
 __all__ = (
@@ -68,6 +73,7 @@ class BatchStatus:
     call_limit: int | None
     # Worker processes recorded by the latest extraction attempt.
     workers: int | None = None
+    usage: UsageReport = field(default_factory=UsageReport)
 
 
 def plan(
@@ -146,11 +152,12 @@ def unit_rounds(frozen: BatchPlan, round_size: int) -> tuple[tuple[str, ...], ..
 
 def _status(
     store: JobStore, state: JobState, frozen: BatchPlan | None, attempts: tuple[AttemptRecord, ...],
-    verified: dict[str, UnitCheckpoint], publications: PublicationStatus | None, *, active: bool, calls_used: int,
+    verified: dict[str, UnitCheckpoint], publications: PublicationStatus | None, *, active: bool,
+    calls: tuple[CallRecord, ...], usage: bool = True,
 ) -> BatchStatus:
     authorization = read_batch_authorization(store)
     limit = authorization.call_limit if authorization is not None else None
-    remaining = max(0, limit - calls_used) if limit is not None else None
+    remaining = max(0, limit - len(calls)) if limit is not None else None
     sources = () if frozen is None else _source_statuses(frozen, attempts, verified, active=active)
     outputs = publications.completed_outputs if publications is not None else ()
     if state.outputs_ready and (frozen is None or outputs != frozen.outputs or len(verified) != len(frozen.units)):
@@ -159,10 +166,20 @@ def _status(
         state = replace(state, review_status=publications.review_status)
     if state.status == "running" and not active:
         state = replace(state, status="interrupted", error="Job stopped before completion")
-    return BatchStatus(state, frozen, attempts, sources, outputs, calls_used, remaining, limit, latest_workers(attempts))
+    # Unit and publication checks skip work still in progress. The ledger
+    # snapshot can also include attempts begun after we read the attempt list.
+    # Grouping has its own receipts outside both sets of checks.
+    finished = {item.attempt_id for item in attempts if item.status != "running"}
+    for call in calls:
+        if call.status != "reserved" and (call.scope == "grouping" or (active and call.attempt_id not in finished)):
+            verify_call_record(store, call, metadata=True)
+    return BatchStatus(
+        state, frozen, attempts, sources, outputs, len(calls), remaining, limit, latest_workers(attempts),
+        build_usage_report(store, calls, frozen, API_MODEL_STAGES) if usage else UsageReport(),
+    )
 
 
-def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
+def _inspect(store: JobStore, *, active: bool, usage: bool = True) -> BatchStatus:
     state = store.read_state()
     frozen = store.read_plan(missing_ok=True)
     attempts = store.attempts()
@@ -170,23 +187,26 @@ def _inspect(store: JobStore, *, active: bool) -> BatchStatus:
     if frozen is None:
         if state.plan_sha256 is not None:
             raise BatchError("Job is missing its frozen plan")
-        return _status(store, state, None, attempts, {}, None, active=active, calls_used=len(calls))
+        return _status(store, state, None, attempts, {}, None, active=active, calls=calls, usage=usage)
     verified = verify_units(store, frozen, attempts, calls, active=active)
     publications = None
     if not active or len(verified) == len(frozen.units):
         publications = verify_publications(store, frozen, verified, calls)
-    return _status(store, state, frozen, attempts, verified, publications, active=active, calls_used=len(calls))
+    return _status(store, state, frozen, attempts, verified, publications, active=active, calls=calls, usage=usage)
 
 
-def status(job_dir: str | Path) -> BatchStatus:
-    """Inspect verified progress and call accounting without dispatching calls."""
+def status(job_dir: str | Path, *, usage: bool = True) -> BatchStatus:
+    """Inspect verified progress and call accounting without dispatching calls.
+
+    With `usage=False`, the status leaves its usage report empty.
+    """
     store = JobStore(job_dir)
     store.read_state()
     try:
         with store.writer() as writer:
-            return _inspect(writer, active=False)
+            return _inspect(writer, active=False, usage=usage)
     except JobBusy:
-        return _inspect(store, active=True)
+        return _inspect(store, active=True, usage=usage)
 
 
 def _verify_plan(store: JobStore, frozen: BatchPlan) -> None:
@@ -232,7 +252,7 @@ def _process(
         publications = verify_publications(writer, frozen, verified, calls)
         dispatch = BatchDispatch.for_batch(writer, frozen, authorization)
         if state.outputs_ready:
-            return _status(writer, state, frozen, attempts, verified, publications, active=False, calls_used=len(calls))
+            return _status(writer, state, frozen, attempts, verified, publications, active=False, calls=calls)
 
         sealed = {item.attempt_id for item in verified.values()} | set(publications.attempt_ids)
         _recover_attempts(writer, attempts, sealed, publications.prepared_attempt_id)
@@ -260,8 +280,7 @@ def _process(
             if paused is not None and len(verified) < len(frozen.units):
                 # Stop as a resumable job; reconciliation and export wait for the last round.
                 state = writer.update_state(status="interrupted", error=paused)
-                return _status(writer, state, frozen, writer.attempts(), verified, publications, active=False,
-                               calls_used=len(calls))
+                return _status(writer, state, frozen, writer.attempts(), verified, publications, active=False, calls=calls)
             publications = publish(writer, frozen, verified, publications, dispatch=dispatch, runner=runner)
             if publications.completed_outputs != frozen.outputs:
                 raise BatchError("Publication did not complete every selected output")
@@ -285,7 +304,7 @@ def _process(
             status="partially_failed" if failed else "completed",
             review_status=publications.review_status, outputs_ready=True,
         )
-        return _status(writer, state, frozen, writer.attempts(), verified, publications, active=False, calls_used=len(calls))
+        return _status(writer, state, frozen, writer.attempts(), verified, publications, active=False, calls=calls)
 
 
 def start(

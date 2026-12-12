@@ -157,6 +157,7 @@
     if (data.counts) updateCounts(data.counts, data.units ? data.units.length : 0);
     if (data.stages) updateStages(data.stages);
     if (data.units) updateRows(data.units);
+    window.MarketsRecon.updateUsage(data.usage_html);
     applyFilter();
     return true;
   });

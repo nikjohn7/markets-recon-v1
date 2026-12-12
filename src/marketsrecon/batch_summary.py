@@ -8,7 +8,7 @@ every sealed batch checkpoint keeps verifying.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from marketsrecon.batch_plan import ACCESS_REFUSED, BatchError, ModelSettings, choose_model_access, engine_hashes
@@ -31,7 +31,7 @@ from marketsrecon.summary_pages import (
     verify_binder,
     verify_firm_pages,
 )
-from marketsrecon.summary_plan import SUMMARY_STAGES, SummaryPlan, build_summary_plan, validate_stages
+from marketsrecon.summary_plan import API_MODEL_STAGES, SUMMARY_STAGES, SummaryPlan, build_summary_plan, validate_stages
 from marketsrecon.summary_store import (
     BINDER_STAGE,
     DIGEST_STAGE,
@@ -45,6 +45,8 @@ from marketsrecon.summary_store import (
     verify_batch_binding,
 )
 from marketsrecon.transport_inputs import AccessStop
+from marketsrecon.usage import UsageReport
+from marketsrecon.usage_report import build_usage_report
 
 
 __all__ = (
@@ -91,6 +93,7 @@ class SummaryStatus:
     calls_remaining: int | None
     # Worker processes recorded by the latest digest or firm page attempt.
     workers: int | None = None
+    usage: UsageReport = field(default_factory=UsageReport)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +196,7 @@ def _verify_stages(store: JobStore, plan: SummaryPlan, batch: VerifiedBatch, *, 
     return _Verified(digests, pages, binder)
 
 
-def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
+def _inspect(store: SummaryStore, *, active: bool, usage: bool = True) -> SummaryStatus:
     state = store.read_state()
     plan = store.read_plan()
     attempts = store.attempts()
@@ -231,23 +234,25 @@ def _inspect(store: SummaryStore, *, active: bool) -> SummaryStatus:
     return SummaryStatus(
         state, plan, attempts, stages, items, completed, outputs, binding_error, len(calls), limit, remaining,
         latest_workers(attempts),
+        build_usage_report(store, calls, plan, API_MODEL_STAGES) if usage else UsageReport(),
     )
 
 
-def summary_status(job_dir: str | Path, summary_id: str) -> SummaryStatus:
+def summary_status(job_dir: str | Path, summary_id: str, *, usage: bool = True) -> SummaryStatus:
     """Inspect verified summary progress and call accounting offline, without dispatching.
 
     While another process holds the summary writer, status reads a snapshot
     without recovering anything. A run whose process crashed while it still
     held the writer reports as running until a writer can inspect it.
+    With `usage=False`, the status leaves its usage report empty.
     """
     store = SummaryStore(job_dir, summary_id)
     store.read_state()
     try:
         with store.writer() as writer:
-            return _inspect(writer, active=False)
+            return _inspect(writer, active=False, usage=usage)
     except JobBusy:
-        return _inspect(store, active=True)
+        return _inspect(store, active=True, usage=usage)
 
 
 def _recover_attempts(writer: SummaryWriter, sealed: set[str]) -> None:

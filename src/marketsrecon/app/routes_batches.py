@@ -136,7 +136,7 @@ def _home_row(data_dir: DataDir, bid: str, record: dict) -> HomeRow:
     href = f"/batches/{bid}" if record.get("frozen_at") else f"/batches/{bid}/setup"
     row = HomeRow(bid, record.get("name", ""), record.get("created_at"), href)
     try:
-        _, _, view = service.view_batch(data_dir, bid)
+        _, _, view = service.view_batch(data_dir, bid, listing=True)
     except Exception as exc:
         error = classify(exc)
         if error.kind in BUSY_KINDS:
@@ -172,7 +172,7 @@ def _recent_summaries(data_dir: DataDir, batches: list[tuple[str, dict]]) -> lis
     rows = []
     for created, bid, sid, record in sorted(entries, key=lambda item: item[:3], reverse=True)[:RECENT_SUMMARIES]:
         try:
-            _, _, view = service.view_summary(data_dir, bid, sid)
+            _, _, view = service.view_summary(data_dir, bid, sid, listing=True)
             label, colour = view.label, view.colour
         except AppError:
             label, colour = "Not available now", "neutral"

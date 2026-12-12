@@ -149,7 +149,7 @@ def _verify_model_records(
         raise BatchError(f"Firm page attempt did not end in a successful model call: {label}")
     entries = []
     for call in selected:
-        raw = verify_call_record(store, call)
+        raw = verify_call_record(store, call, metadata=True)
         if (raw is None or raw["run_id"] != attempt.attempt_id or raw["stage"] != FIRM_PAGE_STAGE
                 or raw["source_id"] is not None or call.record_dir != record_dir.as_posix()):
             raise BatchError(f"Firm page model record does not match its page or attempt: {label}")

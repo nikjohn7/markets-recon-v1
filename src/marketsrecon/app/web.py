@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from marketsrecon.app.storage import DataDir
+from marketsrecon.usage import UsageReport
 
 
 def data(request: Request) -> DataDir:
@@ -22,6 +23,11 @@ def templates(request: Request) -> Jinja2Templates:
 def render(request: Request, name: str, context: dict[str, Any] | None = None, status_code: int = 200) -> HTMLResponse:
     """Render a template; `request` and the form token are always in its context."""
     return templates(request).TemplateResponse(request, name, dict(context or {}), status_code=status_code)
+
+
+def usage_html(request: Request, report: UsageReport) -> str:
+    """The overview's autoescaped usage block for progress polling."""
+    return templates(request).get_template("_model_usage.html").render(report=report)
 
 
 def redirect(url: str) -> RedirectResponse:

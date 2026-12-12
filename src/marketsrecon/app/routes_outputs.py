@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from marketsrecon.app import model_choice, outputs, service
 from marketsrecon.app.errors import AppError
 from marketsrecon.app.storage import valid_batch_id, valid_summary_id
-from marketsrecon.app.web import data, redirect, render
+from marketsrecon.app.web import data, redirect, render, usage_html
 
 router = APIRouter()
 
@@ -192,7 +192,10 @@ def summary_progress(request: Request, bid: str, sid: str):
     valid_batch_id(bid)
     valid_summary_id(sid)
     run = outputs.summary_run(data(request), bid, sid)
-    return JSONResponse(run.progress_json(), headers={"Cache-Control": "no-store"})
+    payload = run.progress_json()
+    if run.status is not None:
+        payload["usage_html"] = usage_html(request, run.status.usage)
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/batches/{bid}/summaries/{sid}/downloads/{name}")

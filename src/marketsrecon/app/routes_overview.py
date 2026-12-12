@@ -21,7 +21,7 @@ from marketsrecon.app.errors import (
 )
 from marketsrecon.app.formatting import fmt_int
 from marketsrecon.app.storage import valid_batch_id
-from marketsrecon.app.web import data, redirect, render
+from marketsrecon.app.web import data, redirect, render, usage_html
 
 router = APIRouter()
 
@@ -143,7 +143,10 @@ def progress(request: Request, bid: str):
     store = data(request)
     bid = valid_batch_id(bid)
     _, status, view = service.view_batch(store, bid)
-    return ov.progress_json(store, bid, status, view)
+    payload = ov.progress_json(store, bid, status, view)
+    if status is not None:
+        payload["usage_html"] = usage_html(request, status.usage)
+    return payload
 
 
 @router.post("/batches/{bid}/approve")

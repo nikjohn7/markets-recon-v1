@@ -381,6 +381,7 @@ input[type="checkbox"]:focus { border-radius: var(--radius-sm); }
 .table-wrap { background: var(--surface); border: 1px solid var(--outline-variant); border-radius: var(--radius); overflow: hidden; }
 .table-scroll { overflow-x: auto; }
 .table { width: 100%; font-size: 13px; line-height: 18px; }
+.usage-caption { padding: var(--space-sm) var(--space-md); text-align: left; }
 .table thead tr { background: var(--surface-container-low); }
 .table th {
   padding: var(--space-sm) var(--space-md); text-align: left; white-space: nowrap;

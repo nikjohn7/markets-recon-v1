@@ -321,7 +321,7 @@ def verify_recordings(
     completed = set()
     try:
         for name, call in by_file.items():
-            record = verify_call_record(store, call)
+            record = verify_call_record(store, call, metadata=True)
             if sealed and call.status in {"reserved", "interrupted", "recording_error"}:
                 raise BatchError(f"Incomplete model record for reservation {call.sequence} of {label}")
             if record is None:

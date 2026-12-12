@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Self
 
-from marketsrecon import provenance, reconcile, run, sharedevidence
+from marketsrecon import llm, provenance, reconcile, run, sharedevidence
 from marketsrecon.batch_plan import RECONCILE_STAGE, BatchError, BatchPlan, ModelSettings
 from marketsrecon.batch_store import AttemptRecord, JobStore, JobWriter
 from marketsrecon.recording import (
@@ -21,6 +21,7 @@ from marketsrecon.recording import (
     jsonable,
 )
 from marketsrecon.resources import PACKAGE_ROOT
+from marketsrecon.status_records import dashboard_active, read_status_file
 
 
 _BATCH_AUTHORIZATION = "authorization.json"
@@ -195,7 +196,7 @@ def _read_call(store: JobStore, path: Path, sequence: int) -> CallRecord:
     return call
 
 
-def _recorded_outcome(call: CallRecord, record: dict) -> CallRecord:
+def _recorded_outcome(call: CallRecord, record: dict, *, digest: str | None = None) -> CallRecord:
     try:
         if (type(record["schema_version"]) is not int or record["schema_version"] != SCHEMA_VERSION
              or record["run_id"] != call.attempt_id or type(record["attempt"]) is not int
@@ -206,44 +207,106 @@ def _recorded_outcome(call: CallRecord, record: dict) -> CallRecord:
             raise ValueError
         return replace(
             call, status=record["status"], record_path=call.expected_record_path,
-            record_sha256=content_hash(record), usage=record["usage"],
+            record_sha256=digest or content_hash(record), usage=record["usage"],
             provider_reported_cost_usd=record["provider_reported_cost_usd"], ended_at=record["ended_at"],
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise DispatchError("Recorded model outcome does not match its call reservation") from exc
 
 
-def _load_model_attempt(store: JobStore, call: CallRecord) -> dict | None:
+def _read_attempt(path: Path) -> dict:
+    raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_strict_object)
+    if not isinstance(raw, dict):
+        raise ValueError
+    return raw
+
+
+# Status verifiers read only these fields, plus the cache-write details below.
+STATUS_FIELDS = (
+    "schema_version", "run_id", "attempt", "call_id", "stage", "engine", "model", "effort",
+    "started_at", "ended_at", "status", "usage", "provider_reported_cost_usd",
+    "invocation_id", "source_id", "chunk_id", "upstream_lineage", "input_file_hashes",
+)
+
+
+def _status_metadata(path: Path) -> tuple[dict, str]:
+    """Keep only fields used to check the ledger, index, inputs and usage."""
+    raw = _read_attempt(path)
+    metadata = {key: raw[key] for key in STATUS_FIELDS if key in raw}
+    usage = raw.get("raw_provider_usage")
+    if isinstance(usage, dict):
+        metadata["raw_provider_usage"] = {
+            "prompt_tokens_details": usage.get("prompt_tokens_details"),
+            "cache_write_input_tokens": usage.get("cache_write_input_tokens"),
+        }
+    return metadata, content_hash(raw)
+
+
+def _verified_record(store: JobStore, call: CallRecord, *, metadata: bool) -> tuple[dict, CallRecord] | None:
     try:
-        raw = json.loads(store.path(call.expected_record_path).read_text(encoding="utf-8"),
-                         object_pairs_hook=_strict_object)
-        if not isinstance(raw, dict):
-            raise ValueError
-        return raw
+        path = store.path(call.expected_record_path)
+        if metadata and dashboard_active() and call.status != "reserved":
+            raw, digest = read_status_file(path, _status_metadata)
+        else:
+            raw, digest = _read_attempt(path), None
     except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        raise DispatchError(f"Cannot read model record for reservation {call.sequence}") from exc
-
-
-def verify_call_record(store: JobStore, call: CallRecord) -> dict | None:
-    """Verify a saved model attempt, allowing a pending reservation after a hard stop."""
-    raw = _load_model_attempt(store, call)
-    if raw is None:
         if call.status == "reserved":
             return None
-        raise DispatchError(f"Missing model record for reservation {call.sequence}")
-    recorded = _recorded_outcome(call, raw)
+        raise DispatchError(f"Missing model record for reservation {call.sequence}") from None
+    except (OSError, ValueError) as exc:
+        raise DispatchError(f"Cannot read model record for reservation {call.sequence}") from exc
+    recorded = _recorded_outcome(call, raw, digest=digest)
     if call.status != "reserved" and recorded != call:
         raise DispatchError(f"Model record differs from reservation {call.sequence}")
-    return raw
+    # Older attempts kept GPT writes only in the full provider metadata.
+    # Reuse the verification read without changing the sealed ledger or its hash.
+    # Record every checked call, so the usage report reads each one once.
+    usage = recorded.usage
+    if call.engine == "codex" and isinstance(usage, dict) and "cache_write_tokens" not in usage:
+        provider_usage = raw.get("raw_provider_usage")
+        store.historical_usage[recorded.record_sha256] = (
+            llm.with_cache_writes(usage, provider_usage) if isinstance(provider_usage, dict) else usage
+        )
+    return raw, recorded
+
+
+def verify_call_record(store: JobStore, call: CallRecord, *, metadata: bool = False) -> dict | None:
+    """Check a saved attempt and return it, or None for a reservation without one.
+
+    Callers get the full saved record unless they pass `metadata=True`. Under
+    dashboard status, those callers get only `STATUS_FIELDS` for a finished
+    call. Opt in only where every field read is one of them.
+    """
+    verified = _verified_record(store, call, metadata=metadata)
+    return None if verified is None else verified[0]
 
 
 def _recover_outcome(store: JobStore, call: CallRecord) -> CallRecord:
     if call.status != "reserved":
         return call
-    raw = _load_model_attempt(store, call)
-    return call if raw is None else _recorded_outcome(call, raw)
+    verified = _verified_record(store, call, metadata=True)
+    return call if verified is None else verified[1]
+
+
+def usage_call(store: JobStore, call: CallRecord) -> CallRecord:
+    """Count a published outcome even if its reservation update was interrupted.
+
+    A GPT outcome without a ledger cache-write count takes any count its saved
+    record holds. That applies to every outcome, including attempts that status
+    does not otherwise verify, and leaves the sealed ledger unchanged.
+    """
+    outcome = _recover_outcome(store, call)
+    if (outcome.status != "reserved" and outcome.engine == "codex" and isinstance(outcome.usage, dict)
+            and "cache_write_tokens" not in outcome.usage and outcome.record_sha256 not in store.historical_usage):
+        try:
+            _verified_record(store, outcome, metadata=True)
+        except BatchError:
+            # Status verification reports a record that differs from its
+            # ledger entry. Usage counts only the ledger's figures for it.
+            pass
+    if outcome.record_sha256 in store.historical_usage:
+        return replace(outcome, usage=store.historical_usage[outcome.record_sha256])
+    return outcome
 
 
 def read_calls(store: JobStore, *, recover_outcomes: bool = True) -> tuple[CallRecord, ...]:
